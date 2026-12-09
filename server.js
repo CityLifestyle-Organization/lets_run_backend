@@ -8,6 +8,10 @@ const PORT = process.env.PORT || 5001;
 const startServer = async () => {
   await connectDB();
 
+  console.log(
+    `[lets-run] confirmation template: ${process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME || "(details template NOT set)"} | build: details-template-v1`
+  );
+
   app.listen(PORT, () => {
     console.log(`Let's Run API running in ${process.env.NODE_ENV || "development"} mode on port ${PORT}`);
   });

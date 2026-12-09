@@ -299,6 +299,7 @@ const sendQrWhatsapp = async (run, event) => {
   const languageCode = process.env.CHATBOX_INVITE_TEMPLATE_LANGUAGE || "en";
   const sched = await getRunSchedule(event, run.editionKey); // works with or without an event
 
+  console.log(`[lets-run] WhatsApp -> ${run.mobileNumber} using PASS template "${templateName}" (registration-link flow)`);
   await whatsappService.sendTemplateMessage({
     phone: run.mobileNumber,
     templateName,
@@ -1229,6 +1230,7 @@ const sendLetsRunWhatsapp = async (run) => {
   // otherwise the older 3-variable template below keeps working exactly as before.
   const detailsTemplate = String(process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME || "").trim();
   if (detailsTemplate) {
+    console.log(`[lets-run] WhatsApp -> ${run.mobileNumber} using DETAILS template "${detailsTemplate}"`);
     await whatsappService.sendTemplateMessage({
       phone: run.mobileNumber,
       templateName: detailsTemplate,
@@ -1239,6 +1241,7 @@ const sendLetsRunWhatsapp = async (run) => {
   }
 
   if (templateName) {
+    console.log(`[lets-run] WhatsApp -> ${run.mobileNumber} using OLD template "${templateName}" (CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME is not set)`);
     await whatsappService.sendTemplateMessage({
       phone: run.mobileNumber,
       templateName,
