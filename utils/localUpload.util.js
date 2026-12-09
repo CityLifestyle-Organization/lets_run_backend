@@ -1,7 +1,10 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const sharp = require("sharp");
+// sharp is loaded only when a photo is processed (lazy), so a missing/mismatched
+// native build on the server can never break QR-code saving.
+let _sharp;
+const getSharp = () => (_sharp || (_sharp = require("sharp")));
 const { UPLOAD_ROOT, PUBLIC_BASE_URL, FOLDER_MAP } = require("../config/uploadPaths");
 
 const MIME_TO_EXT = {
@@ -142,7 +145,7 @@ const uploadToLocal = async (input, folder, resourceType = "image", extraOptions
     // Orientation tag BEFORE resizing. sharp drops EXIF when re-encoding
     // to WEBP, so without this a portrait phone photo (stored sideways +
     // an orientation flag) would be saved — and shown — rotated 90 degrees.
-    buffer = await sharp(buffer)
+    buffer = await getSharp()(buffer)
       .rotate()
       .resize({
         width: MAX_IMAGE_DIMENSION,

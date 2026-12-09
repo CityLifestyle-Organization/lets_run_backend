@@ -1,4 +1,7 @@
-require("dotenv").config();
+const path = require("path");
+// Always read the .env that sits next to server.js (iisnode's working folder can differ),
+// and let it WIN over any old value already present in the process environment.
+require("dotenv").config({ path: path.join(__dirname, ".env"), override: true });
 
 const app = require("./app");
 const connectDB = require("./config/db");
