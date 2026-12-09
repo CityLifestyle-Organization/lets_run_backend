@@ -1,0 +1,23 @@
+require("dotenv").config();
+
+const app = require("./app");
+const connectDB = require("./config/db");
+
+const PORT = process.env.PORT || 5001;
+
+const startServer = async () => {
+  await connectDB();
+
+  app.listen(PORT, () => {
+    console.log(`Let's Run API running in ${process.env.NODE_ENV || "development"} mode on port ${PORT}`);
+  });
+
+  // Sends the "new time" WhatsApp once when the Let's Run time in .env changed.
+  // Never stops the server if it fails.
+  require("./services/runRegistration.service")
+    .notifyRunTimeChange()
+    .then((result) => console.log("[lets-run] time-change notify:", JSON.stringify(result)))
+    .catch((error) => console.error("[lets-run] time-change notify failed:", error.message));
+};
+
+startServer();
