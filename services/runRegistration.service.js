@@ -19,6 +19,7 @@ const Event = require("../models/event.model");
 const Counter = require("../models/counters.model");
 
 const AppError = require("../utils/AppError");
+const { getPublicBaseUrl } = require("../utils/publicUrl");
 const generateQrCode = require("../utils/generateQrCode");
 const uploadImage = require("../utils/localUpload.util");
 const deleteLocalFile = require("../utils/deleteLocalFile");
@@ -78,20 +79,7 @@ const isRunQr = async (value) => {
   return Boolean(await RunRegistration.exists({ qrValue: v }));
 };
 
-const buildRunLink = (token) => {
-  // Same base the digital invite link uses (PUBLIC_INVITE_URL_BASE), so
-  // moving from Vercel to the live domain is one .env change.
-  const base = String(process.env.PUBLIC_INVITE_URL_BASE || process.env.PUBLIC_FRONTEND_URL || "")
-    .trim()
-    .replace(/\/+$/, "");
-  if (!base) {
-    throw new AppError(
-      "PUBLIC_INVITE_URL_BASE (or PUBLIC_FRONTEND_URL) is not configured. Cannot build the registration link.",
-      500
-    );
-  }
-  return `${base}/run/${token}`;
-};
+const buildRunLink = (token) => `${getPublicBaseUrl()}/run/${token}`;
 
 // Messages never carry an event name: it is always "Let's Run".
 const eventLabel = () => LETS_RUN_NAME;

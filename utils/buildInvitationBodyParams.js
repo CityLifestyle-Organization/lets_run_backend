@@ -20,6 +20,7 @@
 //
 // Changing the order/count needs the WhatsApp template to be re-approved.
 const AppError = require("./AppError");
+const { getPublicBaseUrl } = require("./publicUrl");
 
 const IST = "Asia/Kolkata";
 
@@ -45,18 +46,7 @@ const formatEventTime = (value) =>
     .format(new Date(value))
     .replace(/\u202f/g, " "); // newer Node uses a narrow no-break space before AM/PM
 
-const buildInvitationUrl = (invitationId) => {
-  const base = process.env.PUBLIC_INVITE_URL_BASE || process.env.PUBLIC_FRONTEND_URL;
-
-  if (!base || !String(base).trim()) {
-    throw new AppError(
-      "PUBLIC_INVITE_URL_BASE (or PUBLIC_FRONTEND_URL) is not configured. Cannot build the digital invite link.",
-      500
-    );
-  }
-
-  return `${String(base).trim().replace(/\/+$/, "")}/ticket?qr=${invitationId}`;
-};
+const buildInvitationUrl = (invitationId) => `${getPublicBaseUrl()}/ticket?qr=${invitationId}`;
 
 const buildVenueLocationUrl = (event) => {
   if (event.mapLink && String(event.mapLink).trim()) {
