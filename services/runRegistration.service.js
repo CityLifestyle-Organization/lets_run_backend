@@ -1160,6 +1160,55 @@ const submitPublicRun = async (token, body = {}) => {
    active, the one that starts first (same rule as the dashboard).
    ========================================================= */
 
+// 5 -> "5th", 13 -> "13th", 21 -> "21st"
+const withOrdinal = (n) => {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${{ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"}`;
+};
+
+// "Sunday, 13th December 2026"
+const formatLongDate = (value) => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).formatToParts(new Date(value));
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  return `${get("weekday")}, ${withOrdinal(Number(get("day")))} ${get("month")} ${get("year")}`;
+};
+
+// Variables of the "registration confirmed + details + pass" template:
+//   {{1}} name  {{2}} run title  {{3}} date  {{4}} time  {{5}} distance
+//   {{6}} venue  {{7}} Google Maps link  {{8}} pass link (/ticket?qr=<Invitation ID>)
+// Run title   : LETS_RUN_MESSAGE_TITLE in .env (e.g. "LET'S RUN 11.0 × TRUSOLES"),
+//               otherwise "LET'S RUN <edition>" from LETS_RUN_EDITIONS.
+// Distance    : LETS_RUN_DISTANCE_TEXT in .env (e.g. "3 KM / 5 KM").
+// WhatsApp rejects empty variables, so every value falls back to "-".
+const buildLetsRunDetailsParams = async (run, passLink) => {
+  const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
+  const sched = await getRunSchedule(event, run.editionKey);
+
+  const edition = getEditionName(sched.startDateTime);
+  const title =
+    String(process.env.LETS_RUN_MESSAGE_TITLE || "").trim() ||
+    (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
+  const venue = [sched.venueName, sched.address].filter((x) => x && String(x).trim()).join(", ");
+
+  return [
+    cleanName(run.name) || "Runner",
+    title,
+    formatLongDate(sched.startDateTime),
+    formatEventTime(sched.startDateTime),
+    String(process.env.LETS_RUN_DISTANCE_TEXT || "").trim() || "-",
+    venue || "-",
+    buildVenueLocationUrl(sched) || "-",
+    passLink,
+  ];
+};
+
 // Approved WhatsApp template (body only, 3 variables):
 //   Hello {{1}}, Your registration for {{2}} is confirmed. ... Entry QR: {{3}}
 //   {{1}} name   {{2}} event name (the current active event's title)
@@ -1174,6 +1223,20 @@ const sendLetsRunWhatsapp = async (run) => {
   const eventName = LETS_RUN_NAME;
   const templateName = process.env.CHATBOX_LETS_RUN_TEMPLATE_NAME;
   const languageCode = process.env.CHATBOX_LETS_RUN_TEMPLATE_LANGUAGE || "en";
+
+  // "Registration confirmed" with the full event details + the pass link (8 variables, see
+  // buildLetsRunDetailsParams). Used when CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME is set;
+  // otherwise the older 3-variable template below keeps working exactly as before.
+  const detailsTemplate = String(process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME || "").trim();
+  if (detailsTemplate) {
+    await whatsappService.sendTemplateMessage({
+      phone: run.mobileNumber,
+      templateName: detailsTemplate,
+      languageCode: process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_LANGUAGE || "en",
+      bodyParams: await buildLetsRunDetailsParams(run, link),
+    });
+    return;
+  }
 
   if (templateName) {
     await whatsappService.sendTemplateMessage({
