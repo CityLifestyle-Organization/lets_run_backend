@@ -821,16 +821,26 @@ const exportRuns = async (query, res) => {
 const RUN_RSVP_TOKEN = /^[a-f0-9]{32}$/;
 
 const getRunReminderConfig = () => {
-  const templateName = String(process.env.CHATBOX_RUN_REMINDER_TEMPLATE_NAME || "").trim();
+  // 1) CHATBOX_RUN_REMINDER_TEMPLATE_NAME = a Let's Run only template (3 variables:
+  //    name, date, time - "Let's Run" is fixed text in the template).
+  // 2) otherwise CHATBOX_REMINDER_TEMPLATE_NAME = the same attendance template the
+  //    main site uses (5 variables: name, event, date, time, venue).
+  const runOnly = String(process.env.CHATBOX_RUN_REMINDER_TEMPLATE_NAME || "").trim();
+  const shared = String(process.env.CHATBOX_REMINDER_TEMPLATE_NAME || "").trim();
+  const templateName = runOnly || shared;
   if (!templateName) {
     throw new AppError(
-      "Let's Run reminder template is not configured. Set CHATBOX_RUN_REMINDER_TEMPLATE_NAME (and CHATBOX_RUN_REMINDER_TEMPLATE_LANGUAGE) in the backend .env.",
+      "Let's Run reminder template is not configured. Set CHATBOX_REMINDER_TEMPLATE_NAME (or CHATBOX_RUN_REMINDER_TEMPLATE_NAME) and its _LANGUAGE in the backend .env.",
       500
     );
   }
+  const languageEnv = runOnly
+    ? process.env.CHATBOX_RUN_REMINDER_TEMPLATE_LANGUAGE
+    : process.env.CHATBOX_REMINDER_TEMPLATE_LANGUAGE;
   return {
     templateName,
-    languageCode: String(process.env.CHATBOX_RUN_REMINDER_TEMPLATE_LANGUAGE || "").trim() || "en",
+    languageCode: String(languageEnv || "").trim() || "en",
+    sharedTemplate: !runOnly,
   };
 };
 
@@ -838,7 +848,7 @@ const getRunReminderConfig = () => {
 // (they have a ticket). Someone who already answered is skipped unless
 // includeResponded is true. One person at a time: one failure never stops the rest.
 const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
-  const { templateName, languageCode } = getRunReminderConfig();
+  const { templateName, languageCode, sharedTemplate } = getRunReminderConfig();
 
   if (!Array.isArray(ids) || ids.length === 0) throw new AppError("Select at least one entry.", 400);
   if (ids.length > 500) throw new AppError("Too many entries selected at once (max 500).", 400);
@@ -885,11 +895,19 @@ const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
         phone: run.mobileNumber,
         templateName,
         languageCode,
-        bodyParams: [
-          cleanName(run.name) || "Runner",
-          formatEventDate(schedule.startDateTime),
-          formatEventTime(schedule.startDateTime),
-        ],
+        bodyParams: sharedTemplate
+          ? [
+              cleanName(run.name) || "Runner",
+              LETS_RUN_NAME,
+              formatEventDate(schedule.startDateTime),
+              formatEventTime(schedule.startDateTime),
+              schedule.venueName || schedule.address || "-",
+            ]
+          : [
+              cleanName(run.name) || "Runner",
+              formatEventDate(schedule.startDateTime),
+              formatEventTime(schedule.startDateTime),
+            ],
         buttonParams: [
           { index: 0, param: token }, // Yes
           { index: 1, param: token }, // No

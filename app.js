@@ -3,36 +3,40 @@ const cors = require("cors");
 const morgan = require("morgan");
 const path = require("path");
 
+const healthRoutes = require("./routes/health.routes");
+const authRoutes = require("./routes/auth.routes");
+const userRoutes = require("./routes/user.routes");
+const adminRoutes = require("./routes/admin.routes");
+const eventRoutes = require("./routes/event.routes");
+const roleRoutes = require("./routes/role.routes");
+const qrRoutes = require("./routes/qr.routes");
+const runRegistrationRoutes = require("./routes/runRegistration.routes");
+const publicRunRegistrationRoutes = require("./routes/publicRunRegistration.routes");
+const publicLetsRunRoutes = require("./routes/publicLetsRun.routes");
+const publicInvitationRoutes = require("./routes/publicInvitation.routes");
+const publicRsvpRoutes = require("./routes/publicRsvp.routes");
+const formSwitchRoutes = require("./routes/formSwitch.routes");
+
 const app = express();
 
-// Behind IIS / nginx / a load balancer the real visitor IP is in X-Forwarded-For.
-app.set("trust proxy", 1);
-
 // ---------- CORS ----------
-// Allowed websites come from .env (CORS_ORIGINS, comma separated), so a new
-// subdomain never needs a code change. The Android app (Capacitor) origins and
-// the local dev addresses are always allowed.
+// CORS_ORIGINS = comma separated list of the sites allowed to call this API, e.g.
+//   https://run.citylifestyleindia.com
+// The localhost / capacitor entries are for local development and the mobile (APK) app.
 const envOrigins = String(process.env.CORS_ORIGINS || "")
   .split(",")
   .map((o) => o.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-const builtInOrigins = [
-  "http://localhost:5174",
-  "http://127.0.0.1:5174",
-  "https://localhost",
-  "http://localhost",
-  "capacitor://localhost",
-];
-
-const allowedOrigins = new Set([...envOrigins, ...builtInOrigins]);
-
 const corsOptions = {
-  origin(origin, callback) {
-    // No Origin header = server-to-server / curl / same origin: allow.
-    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
-    return callback(null, false);
-  },
+  origin: [
+    ...envOrigins,
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+  ],
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   credentials: true,
@@ -48,43 +52,37 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 // ---------- Routes ----------
-app.use("/api/health", require("./routes/health.routes"));
+app.use("/api/health", healthRoutes);
+app.use("/api/auth", authRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/admin", adminRoutes);
+app.use("/api/roles", roleRoutes);
+app.use("/api/events", eventRoutes);
 
-// login / profile / forgot password  (admin + scan-only users)
-app.use("/api/auth", require("./routes/auth.routes"));
-app.use("/api/users", require("./routes/user.routes"));
-app.use("/api/admin", require("./routes/admin.routes"));
-app.use("/api/roles", require("./routes/role.routes"));
+// Gate scanner (Let's Run QR only)
+app.use("/api/qr", qrRoutes);
 
-// events of Let's Run
-app.use("/api/events", require("./routes/event.routes"));
-
-// Run Report (admin)
-app.use("/api/run-registrations", require("./routes/runRegistration.routes"));
-
-// Gate scanner (admin + scan-only users)
-app.use("/api/qr", require("./routes/qr.routes"));
-
-// Open / Close registration switch
-app.use("/api/form-switches", require("./routes/formSwitch.routes"));
+// Run Registration / Run Report (admin)
+app.use("/api/run-registrations", runRegistrationRoutes);
+// Open / Close switch of the public form
+app.use("/api/form-switches", formSwitchRoutes);
 
 // Public (no login)
-app.use("/api/public/lets-run", require("./routes/publicLetsRun.routes"));
-app.use("/api/public/run-registration", require("./routes/publicRunRegistration.routes"));
-app.use("/api/public/invitation", require("./routes/publicInvitation.routes"));
-app.use("/api/public/rsvp", require("./routes/publicRsvp.routes"));
+app.use("/api/public/run-registration", publicRunRegistrationRoutes); // /run/:token
+app.use("/api/public/lets-run", publicLetsRunRoutes); // /lets-run form
+app.use("/api/public/invitation", publicInvitationRoutes); // /ticket?qr=<id> pass page
+app.use("/api/public/rsvp", publicRsvpRoutes); // Yes / No reminder pages
 
-// Uploaded images (event banner, QR images, profile photos)
+// Uploaded files (QR images, event banner, profile photos)
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
-// Same folder under /api too (some hosts answer /uploads themselves).
 app.use("/api/uploads", express.static(path.join(__dirname, "uploads")));
 
-// ---------- 404 ----------
+// ---------- 404 Handler ----------
 app.use((req, res) => {
   res.status(404).json({ success: false, message: "Route not found" });
 });
 
-// ---------- Global error handler ----------
+// ---------- Global Error Handler ----------
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
@@ -96,27 +94,35 @@ app.use((err, req, res, next) => {
     statusCode = 400;
     message = "Invalid JSON in request body";
   }
+
   if (err.name === "MulterError") {
     statusCode = 400;
     message = err.code === "LIMIT_FILE_SIZE" ? "Uploaded file is too large." : err.message || "File upload failed";
   }
+
   if (err.name === "CastError") {
     statusCode = 400;
     message = `Invalid value for field: ${err.path}`;
   }
+
   if (err.name === "ValidationError") {
     statusCode = 400;
-    message = Object.values(err.errors).map((val) => val.message).join(", ");
+    message = Object.values(err.errors)
+      .map((val) => val.message)
+      .join(", ");
   }
+
   if (err.code === 11000) {
     statusCode = 400;
     const field = Object.keys(err.keyValue || {})[0];
     message = `${field ? field.charAt(0).toUpperCase() + field.slice(1) : "Field"} already exists`;
   }
+
   if (err.name === "JsonWebTokenError") {
     statusCode = 401;
     message = "Invalid token";
   }
+
   if (err.name === "TokenExpiredError") {
     statusCode = 401;
     message = "Token has expired";
