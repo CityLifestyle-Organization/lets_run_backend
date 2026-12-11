@@ -6,6 +6,16 @@ const { protect } = require("../middlewares/auth.middleware");
 
 const eventController = require("../controllers/event.controller");
 
+// Event image + the four optional Let's Run background images.
+const eventUpload = upload.fields([
+  { name: "image", maxCount: 1 },
+  { name: "formBgDesktop", maxCount: 1 },
+  { name: "formBgMobile", maxCount: 1 },
+  { name: "passBgDesktop", maxCount: 1 },
+  { name: "passBgMobile", maxCount: 1 },
+  { name: "rsvpLogo", maxCount: 1 },
+]);
+
 const {
   createEventValidation,
   updateEventValidation,
@@ -17,7 +27,7 @@ const {
 router.post(
   "/create",
   protect,
-  upload.single("image"),
+  eventUpload,
   createEventValidation,
   validate,
   eventController.createEvent
@@ -41,7 +51,7 @@ router.get(
 router.put(
   "/:id/update",
   protect,
-  upload.single("image"),
+  eventUpload,
   updateEventValidation,
   validate,
   eventController.updateEvent

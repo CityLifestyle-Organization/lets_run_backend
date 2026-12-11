@@ -23,6 +23,14 @@ const toDate = (value) => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
+// { desktop, mobile } background URLs of the public form / the pass.
+// "" = use the website's bundled default. Mobile falls back to desktop.
+const pickBackground = (runImages, prefix) => {
+  const desktop = runImages?.[`${prefix}Desktop`]?.url || "";
+  const mobile = runImages?.[`${prefix}Mobile`]?.url || "";
+  return { desktop: desktop || mobile, mobile: mobile || desktop };
+};
+
 const getRunSettings = async () => ({
   startDateTime: toDate(process.env.LETS_RUN_START) || new Date("2026-11-29T05:30:00+05:30"),
   venueName: process.env.LETS_RUN_VENUE || "",
@@ -61,6 +69,17 @@ const getRunSchedule = async (event, editionKey = "") => {
       _id: event._id,
       title: LETS_RUN_NAME,
       image: event.image || "",
+      runImages: event.runImages || {},
+      // from the event (Create / Edit Event), never from .env
+      edition: event.edition || "",
+      messageTitle: event.whatsappTitle || "",
+      distanceText: event.distanceText || "",
+      waDetailsTemplate: event.waDetailsTemplate || "",
+      waDetailsLanguage: event.waDetailsLanguage || "",
+      waReminderTemplate: event.waReminderTemplate || "",
+      waReminderLanguage: event.waReminderLanguage || "",
+      waDetailsVars: event.waDetailsVars || "",
+      waReminderVars: event.waReminderVars || "",
       startDateTime: event.startDateTime,
       endDateTime: event.endDateTime || null,
       venueName: event.venueName || "",
@@ -81,6 +100,17 @@ const getRunSchedule = async (event, editionKey = "") => {
     _id: null,
     title: LETS_RUN_NAME,
     image: "",
+    runImages: {},
+    // a run without an event still reads these from .env (old behaviour)
+    edition: getEditionName(sameDay ? settings.startDateTime : rowStart),
+    messageTitle: String(process.env.LETS_RUN_MESSAGE_TITLE || "").trim(),
+    distanceText: String(process.env.LETS_RUN_DISTANCE_TEXT || "").trim(),
+    waDetailsTemplate: "",
+    waDetailsLanguage: "",
+    waReminderTemplate: "",
+    waReminderLanguage: "",
+    waDetailsVars: "",
+    waReminderVars: "",
     startDateTime: sameDay ? settings.startDateTime : rowStart,
     endDateTime: null,
     venueName: settings.venueName,
@@ -107,4 +137,4 @@ const getEditionName = (value) => {
   return "";
 };
 
-module.exports = { LETS_RUN_NAME, getRunSettings, getRunSchedule, editionKeyOf, istDay, istDayRange, getEditionName };
+module.exports = { pickBackground, LETS_RUN_NAME, getRunSettings, getRunSchedule, editionKeyOf, istDay, istDayRange, getEditionName };

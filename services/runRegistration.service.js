@@ -26,8 +26,10 @@ const deleteLocalFile = require("../utils/deleteLocalFile");
 const { normalizeMobileNumber, MOBILE_ERROR_MESSAGE } = require("../utils/normalizeMobileNumber");
 const { getDefaultRunEvent } = require("../utils/defaultEvent");
 const { onlyRunEvent } = require("../utils/runEvent");
-const { LETS_RUN_NAME, getRunSchedule, getRunSettings, editionKeyOf, istDay, istDayRange, getEditionName } = require("../utils/letsRunConfig");
+const { parseVarKeys, DEFAULT_DETAILS_VARS, DEFAULT_REMINDER_VARS } = require("../utils/waTemplateVars");
+const { pickBackground, LETS_RUN_NAME, getRunSchedule, getRunSettings, editionKeyOf, istDay, istDayRange, getEditionName } = require("../utils/letsRunConfig");
 const whatsappService = require("./whatsapp.service");
+const { syncRegistration: syncContactBook } = require("./contactBook.service");
 const {
   formatEventDate,
   formatEventTime,
@@ -837,7 +839,14 @@ const getRunReminderConfig = () => {
 // (they have a ticket). Someone who already answered is skipped unless
 // includeResponded is true. One person at a time: one failure never stops the rest.
 const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
-  const { templateName, languageCode, sharedTemplate } = getRunReminderConfig();
+  // .env template (may be missing when every event sets its own template)
+  let envConfig = null;
+  let envConfigError = null;
+  try {
+    envConfig = getRunReminderConfig();
+  } catch (error) {
+    envConfigError = error;
+  }
 
   if (!Array.isArray(ids) || ids.length === 0) throw new AppError("Select at least one entry.", 400);
   if (ids.length > 500) throw new AppError("Too many entries selected at once (max 500).", 400);
@@ -877,6 +886,16 @@ const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
       }
       const schedule = await getRunSchedule(eventCache.get(eventKey), run.editionKey);
 
+      // The event's own reminder template wins (3 variables: name, date, time + Yes / No buttons);
+      // otherwise the one in .env.
+      const eventTemplate = String(schedule.waReminderTemplate || "").trim();
+      if (!eventTemplate && !envConfig) throw envConfigError;
+      const templateName = eventTemplate || envConfig.templateName;
+      const languageCode = eventTemplate
+        ? String(schedule.waReminderLanguage || "").trim() || "en"
+        : envConfig.languageCode;
+      const sharedTemplate = eventTemplate ? false : envConfig.sharedTemplate;
+
       // Same token on a re-send, so an OLD WhatsApp message keeps working.
       const token = run.rsvpToken || crypto.randomBytes(16).toString("hex");
 
@@ -884,19 +903,23 @@ const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
         phone: run.mobileNumber,
         templateName,
         languageCode,
-        bodyParams: sharedTemplate
-          ? [
-              cleanName(run.name) || "Runner",
-              LETS_RUN_NAME,
-              formatEventDate(schedule.startDateTime),
-              formatEventTime(schedule.startDateTime),
-              schedule.venueName || schedule.address || "-",
-            ]
-          : [
-              cleanName(run.name) || "Runner",
-              formatEventDate(schedule.startDateTime),
-              formatEventTime(schedule.startDateTime),
-            ],
+        bodyParams:
+          eventTemplate
+            ? // event template: variables in the order listed on the event (default name, date, time)
+              resolveWaVars(schedule.waReminderVars, DEFAULT_REMINDER_VARS, buildWaVarMap({ run, sched: schedule }))
+            : sharedTemplate
+            ? [
+                cleanName(run.name) || "Runner",
+                LETS_RUN_NAME,
+                formatEventDate(schedule.startDateTime),
+                formatEventTime(schedule.startDateTime),
+                schedule.venueName || schedule.address || "-",
+              ]
+            : [
+                cleanName(run.name) || "Runner",
+                formatEventDate(schedule.startDateTime),
+                formatEventTime(schedule.startDateTime),
+              ],
         buttonParams: [
           { index: 0, param: token }, // Yes
           { index: 1, param: token }, // No
@@ -947,7 +970,9 @@ const getRunRsvpByToken = async (token) => {
       address: schedule.venueName ? schedule.address || "" : "",
       mapLink: schedule.mapLink || "",
       isOver: new Date(end).getTime() < Date.now(),
-      teamName: "City Lifestyle",
+      teamName: LETS_RUN_NAME,
+      // logo at the top of the page, set on the event ("" = default Let's Run logo)
+      logo: schedule.runImages?.rsvpLogo?.url || "",
     },
   };
 };
@@ -1146,6 +1171,9 @@ const submitPublicRun = async (token, body = {}) => {
     throw new AppError("You are already registered.", 409);
   }
 
+  // Registered person -> Contact Book (new number added, same number = names merged).
+  syncContactBook({ name: updated.name, mobile: updated.mobileNumber, email: updated.email });
+
   // WhatsApp + email in the background: the person already sees the QR on the page.
   deliverQr(updated, event, qrBuffer).catch((error) =>
     console.error("[run-registration] QR delivery failed:", error.message)
@@ -1188,26 +1216,53 @@ const formatLongDate = (value) => {
 //               otherwise "LET'S RUN <edition>" from LETS_RUN_EDITIONS.
 // Distance    : LETS_RUN_DISTANCE_TEXT in .env (e.g. "3 KM / 5 KM").
 // WhatsApp rejects empty variables, so every value falls back to "-".
-const buildLetsRunDetailsParams = async (run, passLink) => {
-  const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
-  const sched = await getRunSchedule(event, run.editionKey);
-
-  const edition = getEditionName(sched.startDateTime);
-  const title =
-    String(process.env.LETS_RUN_MESSAGE_TITLE || "").trim() ||
-    (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
+// Every value a template variable can be (keys: utils/waTemplateVars.js).
+// WhatsApp rejects empty variables, so a missing value is "-".
+const buildWaVarMap = ({ run, sched, passLink = "", title = "" }) => {
+  const edition = String(sched.edition || "").trim();
+  const msgTitle =
+    title || String(sched.messageTitle || "").trim() || (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
   const venue = [sched.venueName, sched.address].filter((x) => x && String(x).trim()).join(", ");
+  const hasStart = Boolean(sched.startDateTime);
+  return {
+    name: cleanName(run.name) || "Runner",
+    title: msgTitle,
+    event: LETS_RUN_NAME,
+    edition,
+    date: hasStart ? formatEventDate(sched.startDateTime) : "",
+    longDate: hasStart ? formatLongDate(sched.startDateTime) : "",
+    time: hasStart ? formatEventTime(sched.startDateTime) : "",
+    distance: String(sched.distanceText || "").trim(),
+    runnerDistance: run.distance ? `${run.distance} KM` : "",
+    venue,
+    venueName: sched.venueName || "",
+    address: sched.address || "",
+    mapLink: buildVenueLocationUrl(sched) || "",
+    dressCode: sched.dressCode || "",
+    passLink: passLink || (run.qrValue ? buildInvitationUrl(run.qrValue) : ""),
+    qrId: run.qrValue || "",
+    regNo: run.registrationNumber ? String(run.registrationNumber) : "",
+    guests: "1",
+  };
+};
 
-  return [
-    cleanName(run.name) || "Runner",
-    title,
-    formatLongDate(sched.startDateTime),
-    formatEventTime(sched.startDateTime),
-    String(process.env.LETS_RUN_DISTANCE_TEXT || "").trim() || "-",
-    venue || "-",
-    buildVenueLocationUrl(sched) || "-",
-    passLink,
-  ];
+// keysText = the event's "variables" text (blank -> defaults). Returns the body values in order.
+const resolveWaVars = (keysText, defaults, map) => {
+  const { keys } = parseVarKeys(keysText);
+  return (keys.length ? keys : defaults).map((key) => {
+    const value = map[key];
+    return value === undefined || value === null || String(value).trim() === "" ? "-" : String(value);
+  });
+};
+
+const buildLetsRunDetailsParams = async (run, passLink, schedule = null) => {
+  const sched = schedule || (await getRunSchedule(run.eventId ? await Event.findById(run.eventId).lean() : null, run.editionKey));
+
+  // Title / distance come from the EVENT (Create / Edit Event); only a run without an
+  // event still uses .env (see getRunSchedule).
+  const edition = String(sched.edition || "").trim();
+  const title = String(sched.messageTitle || "").trim() || (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
+  return resolveWaVars(sched.waDetailsVars, DEFAULT_DETAILS_VARS, buildWaVarMap({ run, sched, passLink, title }));
 };
 
 // Approved WhatsApp template (body only, 3 variables):
@@ -1228,14 +1283,21 @@ const sendLetsRunWhatsapp = async (run) => {
   // "Registration confirmed" with the full event details + the pass link (8 variables, see
   // buildLetsRunDetailsParams). Used when CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME is set;
   // otherwise the older 3-variable template below keeps working exactly as before.
-  const detailsTemplate = String(process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME || "").trim();
+  // The template name / language come from the EVENT (Create / Edit Event) first, then .env.
+  const runEvent = run.eventId ? await Event.findById(run.eventId).lean() : null;
+  const runSched = await getRunSchedule(runEvent, run.editionKey);
+  const detailsTemplate =
+    String(runSched.waDetailsTemplate || "").trim() ||
+    String(process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_NAME || "").trim();
   if (detailsTemplate) {
     console.log(`[lets-run] WhatsApp -> ${run.mobileNumber} using DETAILS template "${detailsTemplate}"`);
     await whatsappService.sendTemplateMessage({
       phone: run.mobileNumber,
       templateName: detailsTemplate,
-      languageCode: process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_LANGUAGE || "en",
-      bodyParams: await buildLetsRunDetailsParams(run, link),
+      languageCode:
+        String(runSched.waDetailsLanguage || "").trim() ||
+        (runSched.waDetailsTemplate ? "en" : process.env.CHATBOX_LETS_RUN_DETAILS_TEMPLATE_LANGUAGE || "en"),
+      bodyParams: await buildLetsRunDetailsParams(run, link, runSched),
     });
     return;
   }
@@ -1281,6 +1343,8 @@ const getLetsRunInfo = async () => {
     time: formatEventTime(sched.startDateTime),
     venueName: sched.venueName || "",
     address: sched.address || "",
+    // background of the form (set on the event; "" = default)
+    background: pickBackground(sched.runImages, "formBg"),
   };
 };
 
@@ -1373,6 +1437,9 @@ const submitLetsRun = async (body = {}) => {
     }
   }
 
+  // Registered person -> Contact Book (new number added, same number = names merged).
+  syncContactBook({ name: run.name, mobile: run.mobileNumber, email: run.email, countIt: !alreadyRegistered });
+
   let whatsappSent = false;
   try {
     await sendLetsRunWhatsapp(run);
@@ -1449,6 +1516,8 @@ const getRunInvitation = async (invitationId) => {
       locationUrl: buildVenueLocationUrl(event),
       // The Let's Run pass has no Terms & Conditions.
       termsConditions: "",
+      // background of the pass (set on the event; "" = default)
+      passBackground: pickBackground(event.runImages, "passBg"),
     },
   };
 };

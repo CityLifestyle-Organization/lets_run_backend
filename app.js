@@ -16,6 +16,7 @@ const publicLetsRunRoutes = require("./routes/publicLetsRun.routes");
 const publicInvitationRoutes = require("./routes/publicInvitation.routes");
 const publicRsvpRoutes = require("./routes/publicRsvp.routes");
 const formSwitchRoutes = require("./routes/formSwitch.routes");
+const contactBookRoutes = require("./routes/contactBook.routes");
 
 const app = express();
 
@@ -66,6 +67,8 @@ app.use("/api/qr", qrRoutes);
 app.use("/api/run-registrations", runRegistrationRoutes);
 // Open / Close switch of the public form
 app.use("/api/form-switches", formSwitchRoutes);
+// Contact Book (everybody who registered, one row per mobile number)
+app.use("/api/contact-book", contactBookRoutes);
 
 // Public (no login)
 app.use("/api/public/run-registration", publicRunRegistrationRoutes); // /run/:token

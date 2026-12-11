@@ -95,7 +95,7 @@ const sendRunQrEmail = async ({ to, name, distance, registrationNumber, eventTit
   const km = `${distance} KM`;
 
   await getTransporter().sendMail({
-    from: `"City Lifestyle" <${fromAddress}>`,
+    from: `"Let's Run" <${fromAddress}>`,
     to,
     replyTo: fromAddress,
     subject: `Your ${km} Run registration${eventTitle ? ` - ${eventTitle}` : ""}`,

@@ -10,8 +10,10 @@ const pickDefault = async (extra) => {
   const now = new Date();
   const base = { isActive: true, isDeleted: { $ne: true }, ...extra };
 
+  // Several active events: the one that starts first (then the one created first) is the
+  // default - the Let's Run form and its registrations go to it.
   const running = await Event.findOne({ ...base, endDateTime: { $gte: now } })
-    .sort({ startDateTime: 1 })
+    .sort({ startDateTime: 1, createdAt: 1, _id: 1 })
     .lean();
   if (running) return running;
 

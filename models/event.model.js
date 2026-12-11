@@ -82,6 +82,39 @@ const eventSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // Let's Run details that used to live in .env - now set per event so a new
+    // edition needs no .env change / restart. All optional.
+    //   whatsappTitle               -> title in the registration WhatsApp message
+    //                                  (blank = "LET'S RUN <edition>")
+    //   distanceText                -> distance line in that message (e.g. "3 KM / 5 KM")
+    whatsappTitle: { type: String, trim: true, default: "" },
+    distanceText: { type: String, trim: true, default: "" },
+    // WhatsApp templates of this event (name + language as approved at the provider).
+    // Blank = the template named in .env. Variables must keep the same count / order:
+    //   waDetailsTemplate  -> "registration confirmed" message 
+    //   waReminderTemplate -> attendance Yes / No reminder 
+    waDetailsTemplate: { type: String, trim: true, default: "" },
+    waDetailsLanguage: { type: String, trim: true, default: "" },
+    waReminderTemplate: { type: String, trim: true, default: "" },
+    waReminderLanguage: { type: String, trim: true, default: "" },
+    // What {{1}}, {{2}} ... of each template are, in order (comma separated keys, see
+    // utils/waTemplateVars.js). Blank = the default order. Lets ANY template layout work.
+    waDetailsVars: { type: String, trim: true, default: "" },
+    waReminderVars: { type: String, trim: true, default: "" },
+    // Let's Run page / pass backgrounds, set per event from Create / Edit Event
+    // (no code change needed for a new edition). Every one is optional: when it
+    // is empty the bundled default background of the website is used.
+    //   formBgDesktop / formBgMobile  -> public form  /lets-run
+    //   passBgDesktop / passBgMobile  -> entry pass   /ticket?qr=...
+    // Mobile empty -> the desktop image is used on phones too.
+    runImages: {
+      formBgDesktop: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      formBgMobile: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      passBgDesktop: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      passBgMobile: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      // logo at the top of the attendance Yes / No page (/rsvp/...)
+      rsvpLogo: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+    },
     termsConditions: {
       type: String,
       required: true,
