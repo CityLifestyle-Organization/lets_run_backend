@@ -1,13 +1,16 @@
 const mongoose = require("mongoose");
 
 /**
- * ContactBook - one person, saved ONCE per mobile number.
+ * ContactBook - same fields as the Contact Book (Member) of City Lifestyle,
+ * but in Let's Run's OWN database. One row per mobile number.
  *
- * Filled automatically when somebody REGISTERS for Let's Run (public form or
- * the /run/<token> link). The same number registering again - in this run or
- * any later run - never makes a second row: the names are merged
- * (utils/mergeNames.js) and the counters are updated.
+ * It also shows the City Lifestyle Contact Book (tag "cl"). Rows are added automatically when somebody REGISTERS for Let's Run (name +
+ * mobile (+ email) only - the other fields stay empty and can be filled by an
+ * admin with Edit). The same number registering again never makes a second
+ * row: the names are merged (utils/mergeNames.js).
  */
+const str = (def = "") => ({ type: String, trim: true, default: def });
+
 const contactBookSchema = new mongoose.Schema(
   {
     // Merged name. Same number + different name => "Karan Patel / Ramesh Shah".
@@ -17,17 +20,53 @@ const contactBookSchema = new mongoose.Schema(
     mobile: { type: String, required: true, trim: true, unique: true, index: true },
 
     email: { type: String, trim: true, lowercase: true, default: "" },
+    profession: str(), // = Company Category
+    companyName: str(),
+    area: str(),
+    city: str(),
+    state: str(),
 
-    // Every different name this number was registered with (for reference).
+    designation: str(),
+    address: str(),
+    // Bare Instagram username (no "@" / link).
+    instagramId: str(),
+    relationship: { type: String, enum: ["Single", "Couple"], default: "Single" },
+    spouseName: str(),
+    spouseMobile: str(),
+    spouseInstagramId: str(),
+    spouseProfession: str(), // = Spouse Category
+
+    // `*Image` = public URL, `*PublicId` = path under uploads/ used to delete it.
+    profileImage: str(),
+    profileImagePublicId: str(),
+    spouseProfileImage: str(),
+    spouseProfileImagePublicId: str(),
+
+    references: { type: [{ type: String, trim: true }], default: [] },
+
+    // Free note (City Lifestyle's old "Source" text, e.g. "Instagram").
+    sourceNote: str(),
+    remark: str(),
+    memberStatus: { type: String, enum: ["Active", "Inactive"], default: "Active" },
+
+    // ---- Where the contact comes from ----
+    // "cl" = City Lifestyle Contact Book, "lr" = Let's Run. The SAME number in
+    // both has both tags (one row, two tags).
+    tags: { type: [{ type: String, enum: ["cl", "lr"] }], default: [], index: true },
+    // _id of the City Lifestyle member (when tagged "cl").
+    clMemberId: { type: String, default: "" },
+    // Marks the rows seen by the last full City Lifestyle sync.
+    clSyncStamp: { type: String, default: "" },
+
+    // ---- Let's Run extras ----
+    // Every different name this number was registered with.
     namesSeen: { type: [String], default: [] },
-
-    // How many times this number registered (once per run).
+    // How many runs this number registered for.
     registrationCount: { type: Number, default: 0 },
     firstRegisteredAt: { type: Date, default: null },
     lastRegisteredAt: { type: Date, default: null },
 
-    // "registration" = added automatically, "manual" = added/edited by an admin.
-    source: { type: String, enum: ["registration", "manual", "import"], default: "registration" },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", default: null },
   },
   { timestamps: true }
 );
