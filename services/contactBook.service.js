@@ -1,16 +1,17 @@
 // services/contactBook.service.js
 //
 // Contact Book of Let's Run (own database, collection "contactbooks"). Same
-// fields as the Contact Book of City Lifestyle, and it shows BOTH:
+// fields as the Contact Book of City Lifestyle, and it shows ALL THREE apps:
 //
-//   tag "cl" = City Lifestyle Contact Book   (copied in by syncFromCityLifestyle)
-//   tag "lr" = Let's Run                     (registrations, manual add, import)
+//   tag "lr"   = Let's Run          (registrations, manual add, import)
+//   tag "cl"   = City Lifestyle     (copied in by syncFromSystem)
+//   tag "cafe" = Cafe Launching     (copied in by syncFromSystem)
 //
-// One row per mobile number. The SAME number in both = one row with both tags;
+// One row per mobile number. The SAME number in two apps = one row with both tags;
 // names are merged (utils/mergeNames.js) and empty fields are filled.
 //
 //   syncRegistration()        - a person REGISTERS for Let's Run (never throws)
-//   syncFromCityLifestyle()   - copy City Lifestyle contacts in
+//   syncFromSystem("cl"|"cafe") / syncAll() - copy the other apps' contacts in
 //   importContacts()          - Excel / CSV import, tag decides where it is saved
 //   listContacts / createContact / updateContact / deleteContacts / exportContacts
 //   backfillFromRegistrations() - one-time: everybody who already registered
@@ -24,16 +25,24 @@ const { normalizeMobileNumber } = require("../utils/normalizeMobileNumber");
 const { mergeNames } = require("../utils/mergeNames");
 const { toReferenceList } = require("../utils/splitReferences");
 const { normalizeInstagramId, isValidInstagramId, parseInstagramLink } = require("../utils/normalizeInstagramId");
-const { getCityLifestyleConnection, isCityLifestyleConfigured } = require("../config/cityLifestyleDb");
+const { getConnection, isConfigured } = require("../config/remoteDbs");
+// Member / BlockedPerson models of City Lifestyle AND Cafe Launching (same shape;
+// the models are created on whichever connection is passed).
 const { getCityLifestyleModels } = require("../models/cityLifestyleMember.model");
 
 const EMAIL_RX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const IMAGE_FOLDER = "event-management/contacts";
 const TAG_CL = "cl";
 const TAG_LR = "lr";
-const TAG_LABEL = { [TAG_CL]: "City Lifestyle", [TAG_LR]: "Let's Run" };
-const CL_NOT_CONNECTED =
-  "City Lifestyle database is not connected. Add CITY_LIFESTYLE_MONGO_URI to the Let's Run .env and restart the server.";
+const TAG_CAFE = "cafe";
+const ALL_TAGS = [TAG_LR, TAG_CL, TAG_CAFE];
+const OTHER_TAGS = [TAG_CL, TAG_CAFE];
+const TAG_LABEL = { [TAG_CL]: "City Lifestyle", [TAG_LR]: "Let's Run", [TAG_CAFE]: "Cafe Launching" };
+const ENV_NAME = { [TAG_CL]: "CITY_LIFESTYLE_MONGO_URI", [TAG_CAFE]: "CAFE_LAUNCHING_MONGO_URI" };
+const notConnectedMessage = (tag) =>
+  `${TAG_LABEL[tag]} database is not connected. Add ${ENV_NAME[tag]} to the Let's Run .env and restart the server.`;
+const idField = (tag) => `${tag}MemberId`;
+const stampField = (tag) => `${tag}SyncStamp`;
 
 const text = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 const escapeRegex = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -45,6 +54,7 @@ const normalizeStatus = (v) => (text(v).toLowerCase() === "inactive" ? "Inactive
 const normalizeTag = (v) => {
   const t = text(v).toLowerCase();
   if (["cl", "city lifestyle", "citylifestyle", "city_lifestyle"].includes(t)) return TAG_CL;
+  if (["cafe", "cafe launching", "cafelaunching", "cafe_launching", "cafe launch"].includes(t)) return TAG_CAFE;
   return TAG_LR;
 };
 
@@ -117,9 +127,10 @@ const FILL_FIELDS = [
 //   { insert: {...} }                      number is new
 //   { update: { set, incCount } }          number exists: merge into it
 //   null                                   nothing to change
-// opts: { tag, registration, countIt, when, clMemberId, stamp }
+// opts: { tag, registration, countIt, when, memberId, stamp }
 const planMerge = (existing, inc, opts = {}) => {
-  const { tag, registration = false, countIt = true, when = new Date(), clMemberId = "", stamp = "" } = opts;
+  const { tag, registration = false, countIt = true, when = new Date(), stamp = "" } = opts;
+  const memberId = opts.memberId ?? opts.clMemberId ?? "";
 
   if (!existing) {
     return {
@@ -147,8 +158,10 @@ const planMerge = (existing, inc, opts = {}) => {
         remark: inc.remark || "",
         memberStatus: inc.memberStatus === "Inactive" ? "Inactive" : "Active",
         tags: [tag],
-        clMemberId: tag === TAG_CL ? String(clMemberId || "") : "",
+        clMemberId: tag === TAG_CL ? String(memberId || "") : "",
         clSyncStamp: tag === TAG_CL ? stamp : "",
+        cafeMemberId: tag === TAG_CAFE ? String(memberId || "") : "",
+        cafeSyncStamp: tag === TAG_CAFE ? stamp : "",
         namesSeen: [inc.name],
         registrationCount: registration && countIt ? 1 : 0,
         firstRegisteredAt: registration ? when : null,
@@ -175,9 +188,9 @@ const planMerge = (existing, inc, opts = {}) => {
 
   const tags = existing.tags || [];
   if (!tags.includes(tag)) set.tags = [...tags, tag];
-  if (tag === TAG_CL) {
-    if (clMemberId && !existing.clMemberId) set.clMemberId = String(clMemberId);
-    if (stamp) set.clSyncStamp = stamp;
+  if (tag !== TAG_LR) {
+    if (memberId && !existing[idField(tag)]) set[idField(tag)] = String(memberId);
+    if (stamp) set[stampField(tag)] = stamp;
   }
 
   let incCount = 0;
@@ -249,13 +262,17 @@ const syncRegistration = async (data = {}) => {
 };
 
 /* =========================================================
-   CITY LIFESTYLE  ->  LET'S RUN CONTACT BOOK  (tag "cl")
+   CITY LIFESTYLE / CAFE LAUNCHING  ->  LET'S RUN CONTACT BOOK  (tag "cl" / "cafe")
    ========================================================= */
 
 const getMeta = async (key) => (await ContactBookMeta.findOne({ key }).lean())?.value ?? null;
 const setMeta = (key, value) => ContactBookMeta.updateOne({ key }, { $set: { value } }, { upsert: true });
+const metaKey = (tag) => (tag === TAG_CL ? "lastClSyncAt" : `lastSyncAt_${tag}`);
+const fullMetaKey = (tag) => `lastFullSyncAt_${tag}`;
+const FULL_EVERY_MS = 10 * 60 * 1000;
+const FRESH_EVERY_MS = 2 * 60 * 1000;
 
-const fromClMember = (m) => ({
+const fromMember = (m) => ({
   name: text(m.name),
   mobile: text(m.mobile),
   email: text(m.email).toLowerCase(),
@@ -280,29 +297,31 @@ const fromClMember = (m) => ({
   memberStatus: normalizeStatus(m.memberStatus),
 });
 
-let clSyncRunning = null;
+const syncRunning = {};
 
-// full = true  -> every City Lifestyle contact, and a contact that is no longer
-//                 in City Lifestyle loses its "City Lifestyle" tag.
+// tag = "cl" | "cafe".
+// full = true  -> every contact of that app, and a contact that is no longer
+//                 there loses its tag.
 // full = false -> only contacts changed since the last sync (fast).
 // Existing Let's Run values are NEVER overwritten: only empty fields are filled.
-const syncFromCityLifestyle = ({ full = false } = {}) => {
-  if (!isCityLifestyleConfigured()) return Promise.resolve({ skipped: "not-configured" });
-  if (clSyncRunning) return clSyncRunning;
+const syncFromSystem = (tag, { full = false } = {}) => {
+  if (!OTHER_TAGS.includes(tag) || !isConfigured(tag)) return Promise.resolve({ skipped: "not-configured" });
+  if (syncRunning[tag]) return syncRunning[tag];
 
-  clSyncRunning = (async () => {
+  syncRunning[tag] = (async () => {
     const started = new Date();
     const stamp = String(started.getTime());
-    const since = full ? null : await getMeta("lastClSyncAt");
+    const since = full ? null : await getMeta(metaKey(tag));
 
-    const connection = await getCityLifestyleConnection();
+    const connection = await getConnection(tag);
     const { Member } = getCityLifestyleModels(connection);
 
-    // Only real City Lifestyle contacts (a member that was copied FROM Let's Run
-    // has sources ["lr"] and is not copied back). No `sources` = City Lifestyle.
+    // Only the contacts that BELONG to that app (a member that was copied FROM
+    // another app has that app's tag in `sources` and is not copied again).
+    // No `sources` = that app's own contact.
     const query = {
       mobileStatus: "valid",
-      $or: [{ sources: "cl" }, { sources: { $exists: false } }],
+      $or: [{ sources: tag }, { sources: { $exists: false } }],
     };
     if (since) query.updatedAt = { $gt: new Date(since) };
 
@@ -322,7 +341,7 @@ const syncFromCityLifestyle = ({ full = false } = {}) => {
       const ops = [];
       for (const { inc, id } of rows) {
         const existing = byMobile.get(inc.mobile) || null;
-        const plan = planMerge(existing, inc, { tag: TAG_CL, clMemberId: id, stamp });
+        const plan = planMerge(existing, inc, { tag, memberId: id, stamp });
         if (!plan) continue;
         if (plan.insert) {
           ops.push({ insertOne: { document: plan.insert } });
@@ -336,7 +355,7 @@ const syncFromCityLifestyle = ({ full = false } = {}) => {
     };
 
     for await (const m of Member.find(query).lean().cursor()) {
-      const inc = fromClMember(m);
+      const inc = fromMember(m);
       const local = toLocal(inc.mobile);
       if (!local || !inc.name) continue;
       inc.mobile = local;
@@ -348,50 +367,79 @@ const syncFromCityLifestyle = ({ full = false } = {}) => {
 
     let detached = 0;
     if (full) {
-      // No longer in City Lifestyle -> drop the tag; a row with no tag is removed.
+      // No longer in that app -> drop the tag; a row with no tag is removed.
       const pulled = await ContactBook.updateMany(
-        { tags: TAG_CL, clSyncStamp: { $ne: stamp } },
-        { $pull: { tags: TAG_CL }, $set: { clMemberId: "", clSyncStamp: "" } }
+        { tags: tag, [stampField(tag)]: { $ne: stamp } },
+        { $pull: { tags: tag }, $set: { [idField(tag)]: "", [stampField(tag)]: "" } }
       );
       detached = pulled.modifiedCount || 0;
       await ContactBook.deleteMany({ tags: { $size: 0 } });
+      await setMeta(fullMetaKey(tag), started);
     }
 
-    await setMeta("lastClSyncAt", started);
+    await setMeta(metaKey(tag), started);
     return { created, merged, detached, full };
   })()
     .catch((error) => {
-      console.error("[contact-book] City Lifestyle sync failed:", error.message);
+      console.error(`[contact-book] ${TAG_LABEL[tag]} sync failed:`, error.message);
       throw error;
     })
     .finally(() => {
-      clSyncRunning = null;
+      syncRunning[tag] = null;
     });
 
-  return clSyncRunning;
+  return syncRunning[tag];
+};
+
+// Kept for old callers.
+const syncFromCityLifestyle = (opts) => syncFromSystem(TAG_CL, opts);
+
+// City Lifestyle AND Cafe Launching, one after the other.
+// -> { cl: {created,merged,detached}|{skipped}|{error}, cafe: {...} }
+const syncAll = async ({ full = true } = {}) => {
+  const out = {};
+  for (const tag of OTHER_TAGS) {
+    try {
+      out[tag] = await syncFromSystem(tag, { full });
+    } catch (error) {
+      out[tag] = { error: error.message };
+    }
+  }
+  return out;
 };
 
 // Called on every list: first time = wait for the copy, later = refresh in the background.
-const ensureCityLifestyleFresh = async () => {
-  if (!isCityLifestyleConfigured()) return;
-  try {
-    const last = await getMeta("lastClSyncAt");
-    if (!last) {
-      await syncFromCityLifestyle({ full: true });
-    } else if (Date.now() - new Date(last).getTime() > 2 * 60 * 1000) {
-      syncFromCityLifestyle({ full: false }).catch(() => {});
+const ensureFresh = async () => {
+  for (const tag of OTHER_TAGS) {
+    if (!isConfigured(tag)) continue;
+    try {
+      const last = await getMeta(metaKey(tag));
+      if (!last) {
+        await syncFromSystem(tag, { full: true });
+        continue;
+      }
+      if (Date.now() - new Date(last).getTime() <= FRESH_EVERY_MS) continue;
+      const lastFull = await getMeta(fullMetaKey(tag));
+      const needFull = !lastFull || Date.now() - new Date(lastFull).getTime() > FULL_EVERY_MS;
+      syncFromSystem(tag, { full: needFull }).catch(() => {});
+    } catch (error) {
+      console.error(`[contact-book] ${TAG_LABEL[tag]} refresh skipped:`, error.message);
     }
-  } catch (error) {
-    console.error("[contact-book] City Lifestyle refresh skipped:", error.message);
   }
 };
 
-// Save a contact in the City Lifestyle Contact Book (members). Same number
-// already there -> merged (names joined, empty fields filled), never a second row.
-// Returns { id, created } or { blocked: true }.
-const writeToCityLifestyle = async (inc, adminId = null) => {
-  if (!isCityLifestyleConfigured()) throw new AppError(CL_NOT_CONNECTED, 400);
-  const connection = await getCityLifestyleConnection();
+const connectedSystems = () => ({
+  [TAG_LR]: true,
+  [TAG_CL]: isConfigured(TAG_CL),
+  [TAG_CAFE]: isConfigured(TAG_CAFE),
+});
+
+// Save a contact in the Contact Book (members) of City Lifestyle or Cafe Launching.
+// Same number already there -> merged (names joined, empty fields filled, its tag
+// added), never a second row. Returns { id, created } or { blocked: true }.
+const writeToSystem = async (tag, inc, adminId = null) => {
+  if (!OTHER_TAGS.includes(tag) || !isConfigured(tag)) throw new AppError(notConnectedMessage(tag), 400);
+  const connection = await getConnection(tag);
   const { Member, BlockedPerson } = getCityLifestyleModels(connection);
 
   if (await BlockedPerson.exists({ mobileNumber: `91${inc.mobile}` })) return { blocked: true };
@@ -423,6 +471,7 @@ const writeToCityLifestyle = async (inc, adminId = null) => {
         source: inc.sourceNote || "",
         remark: inc.remark || "",
         memberStatus: inc.memberStatus === "Inactive" ? "Inactive" : "Active",
+        sources: [tag],
         createdBy: adminId || null,
       });
       return { id: String(doc._id), created: true };
@@ -448,6 +497,11 @@ const writeToCityLifestyle = async (inc, adminId = null) => {
   if (inc.relationship === "Couple" && member.relationship !== "Couple") set.relationship = "Couple";
   const refs = toReferenceList([...(member.references || []), ...(inc.references || [])]);
   if (refs.length !== (member.references || []).length) set.references = refs;
+
+  // A contact of another app only gets this app's tag too (no tag = its own contact).
+  if (member.sources && member.sources.length && !member.sources.includes(tag)) {
+    set.sources = [...member.sources, tag];
+  }
 
   if (Object.keys(set).length) await Member.updateOne({ _id: member._id }, { $set: set });
   return { id: String(member._id), created: false };
@@ -514,7 +568,7 @@ const checkEmail = (value) => {
   return email.toLowerCase();
 };
 
-// body.tag = "cl" | "lr"  (default "lr"). "cl" is ALSO saved in City Lifestyle.
+// body.tag = "lr" | "cl" | "cafe"  (default "lr"). "cl" / "cafe" is ALSO saved in that app.
 const createContact = async (body = {}, adminId = null, files = null) => {
   const name = text(body.name);
   if (!name) throw new AppError("Full Name is required", 400);
@@ -523,7 +577,7 @@ const createContact = async (body = {}, adminId = null, files = null) => {
   if (!mobile) throw new AppError("WhatsApp Number must be a valid 10-digit number", 400);
 
   const tag = normalizeTag(body.tag);
-  if (tag === TAG_CL && !isCityLifestyleConfigured()) throw new AppError(CL_NOT_CONNECTED, 400);
+  if (tag !== TAG_LR && !isConfigured(tag)) throw new AppError(notConnectedMessage(tag), 400);
 
   const clash = await ContactBook.findOne({ mobile }).select("name tags").lean();
   if (clash) {
@@ -574,10 +628,10 @@ const createContact = async (body = {}, adminId = null, files = null) => {
       createdBy: adminId || null,
     };
 
-    if (tag === TAG_CL) {
-      const written = await writeToCityLifestyle({ ...data, profileImage: photos.profileImage || "", spouseProfileImage: photos.spouseProfileImage || "" }, adminId);
+    if (tag !== TAG_LR) {
+      const written = await writeToSystem(tag, { ...data, source: data.sourceNote, profileImage: photos.profileImage || "", spouseProfileImage: photos.spouseProfileImage || "" }, adminId);
       if (written.blocked) throw new AppError("This number is on the Block List.", 400);
-      data.clMemberId = written.id;
+      data[idField(tag)] = written.id;
     }
 
     const doc = await ContactBook.create(data);
@@ -666,9 +720,9 @@ const updateContact = async (id, body = {}, files = null) => {
   return serialize(doc);
 };
 
-// Let's Run-only contact        -> deleted.
-// City Lifestyle + Let's Run    -> only the "Let's Run" tag is removed (stays as a City Lifestyle contact).
-// City Lifestyle-only contact   -> not deleted here (delete it in City Lifestyle).
+// Let's Run-only contact              -> deleted.
+// Let's Run + another app             -> only the "Let's Run" tag is removed (stays as that app's contact).
+// Contact of another app only         -> not deleted here (delete it in that app).
 const deleteContacts = async (ids) => {
   const list = (Array.isArray(ids) ? ids : []).filter((x) => /^[a-f0-9]{24}$/i.test(String(x)));
   if (list.length === 0) throw new AppError("Select at least one contact.", 400);
@@ -677,8 +731,9 @@ const deleteContacts = async (ids) => {
     .select("tags profileImagePublicId spouseProfileImagePublicId")
     .lean();
 
-  const toDelete = docs.filter((d) => !(d.tags || []).includes(TAG_CL));
-  const toDetach = docs.filter((d) => (d.tags || []).includes(TAG_CL) && (d.tags || []).includes(TAG_LR));
+  const hasLr = (d) => (d.tags || []).includes(TAG_LR);
+  const toDelete = docs.filter((d) => hasLr(d) && (d.tags || []).length <= 1);
+  const toDetach = docs.filter((d) => hasLr(d) && (d.tags || []).length > 1);
   const skipped = docs.length - toDelete.length - toDetach.length;
 
   if (toDelete.length) {
@@ -695,7 +750,7 @@ const deleteContacts = async (ids) => {
 };
 
 /* =========================================================
-   IMPORT (Excel / CSV)   tag "cl" -> City Lifestyle,  tag "lr" -> Let's Run
+   IMPORT (Excel / CSV)   tag "lr" -> Let's Run, "cl" -> City Lifestyle, "cafe" -> Cafe Launching
    ========================================================= */
 
 const HEADER_ALIASES = {
@@ -843,13 +898,13 @@ const incomingFromRow = (data) => {
 
 const MAX_PROBLEM_ROWS = 300;
 
-// tag "cl": saved in the City Lifestyle Contact Book (and shown here with the
-//           "City Lifestyle" tag).  tag "lr": saved in Let's Run only.
+// tag "cl" / "cafe": saved in that app's Contact Book (and shown here with its tag).
+// tag "lr": saved in Let's Run only.
 // A number that already exists (under any tag) is NOT added twice: it gets the
 // chosen tag too, names are merged and empty fields are filled.
 const importContacts = async (buffer, fileName, tagInput, adminId = null) => {
   const tag = normalizeTag(tagInput);
-  if (tag === TAG_CL && !isCityLifestyleConfigured()) throw new AppError(CL_NOT_CONNECTED, 400);
+  if (tag !== TAG_LR && !isConfigured(tag)) throw new AppError(notConnectedMessage(tag), 400);
 
   const rows = await parseFile(buffer, fileName);
 
@@ -873,17 +928,17 @@ const importContacts = async (buffer, fileName, tagInput, adminId = null) => {
     }
 
     try {
-      let clMemberId = "";
-      if (tag === TAG_CL) {
-        const written = await writeToCityLifestyle(inc, adminId);
+      let memberId = "";
+      if (tag !== TAG_LR) {
+        const written = await writeToSystem(tag, { ...inc, source: inc.sourceNote }, adminId);
         if (written.blocked) {
           problem(row, "Number is on the Block List");
           continue;
         }
-        clMemberId = written.id;
+        memberId = written.id;
       }
 
-      const r = await upsertOne(inc, { tag, clMemberId, stamp: "" });
+      const r = await upsertOne(inc, { tag, memberId, stamp: "" });
       if (r.created) result.added += 1;
       else if (r.merged) result.merged += 1;
       else result.unchanged += 1;
@@ -932,8 +987,8 @@ const buildFilter = (query = {}) => {
   if (professions.length) filter.profession = { $in: professions };
   const refs = exactAny(query.reference);
   if (refs.length) filter.references = { $in: refs };
-  // source = "cl" | "lr"  (a contact with both tags shows under both)
-  if (query.source === TAG_CL || query.source === TAG_LR) filter.tags = query.source;
+  // source = "lr" | "cl" | "cafe"  (a contact with two tags shows under both)
+  if (ALL_TAGS.includes(query.source)) filter.tags = query.source;
   return filter;
 };
 
@@ -944,7 +999,7 @@ const buildSort = (query = {}) => {
 };
 
 const listContacts = async (query = {}) => {
-  await ensureCityLifestyleFresh();
+  await ensureFresh();
 
   const page = Math.max(1, parseInt(query.page, 10) || 1);
   const limitRaw = parseInt(query.limit, 10);
@@ -956,11 +1011,12 @@ const listContacts = async (query = {}) => {
   const countFilter = buildFilter(countQuery);
   const filter = buildFilter(query);
 
-  const [total, allCount, clCount, lrCount] = await Promise.all([
+  const [total, allCount, clCount, lrCount, cafeCount] = await Promise.all([
     ContactBook.countDocuments(filter),
     ContactBook.countDocuments(countFilter),
     ContactBook.countDocuments({ ...countFilter, tags: TAG_CL }),
     ContactBook.countDocuments({ ...countFilter, tags: TAG_LR }),
+    ContactBook.countDocuments({ ...countFilter, tags: TAG_CAFE }),
   ]);
 
   let cursor = ContactBook.find(filter).sort(buildSort(query));
@@ -972,8 +1028,9 @@ const listContacts = async (query = {}) => {
     total,
     totalPages: limit ? Math.max(1, Math.ceil(total / limit)) : 1,
     page: limit ? page : 1,
-    summary: { all: allCount, cl: clCount, lr: lrCount },
-    cityLifestyleConnected: isCityLifestyleConfigured(),
+    summary: { all: allCount, cl: clCount, lr: lrCount, cafe: cafeCount },
+    connected: connectedSystems(),
+    cityLifestyleConnected: isConfigured(TAG_CL),
   };
 };
 
@@ -1078,7 +1135,7 @@ const exportContacts = async (query, res) => {
 
 // 1) rows saved before tags existed -> tag "lr"
 // 2) everybody who already registered (oldest first, so the oldest name is the base)
-// 3) the City Lifestyle Contact Book (when CITY_LIFESTYLE_MONGO_URI is set)
+// 3) the City Lifestyle / Cafe Launching Contact Books (when their MONGO addresses are set)
 // Safe to run again: it never counts a registration twice.
 const backfillFromRegistrations = async () => {
   await ContactBook.updateMany({ tags: { $exists: false } }, { $set: { tags: [TAG_LR] } });
@@ -1111,15 +1168,17 @@ const backfillFromRegistrations = async () => {
     if (local) await ContactBook.updateOne({ mobile: local }, { $set: { registrationCount: c.n } });
   }
 
-  let cityLifestyle = null;
-  if (isCityLifestyleConfigured()) cityLifestyle = await syncFromCityLifestyle({ full: true });
+  const others = await syncAll({ full: true });
 
-  return { created, merged, skipped, cityLifestyle };
+  return { created, merged, skipped, others, cityLifestyle: others[TAG_CL] && !others[TAG_CL].skipped ? others[TAG_CL] : null };
 };
 
 module.exports = {
   syncRegistration,
   syncFromCityLifestyle,
+  syncFromSystem,
+  syncAll,
+  connectedSystems,
   importContacts,
   listContacts,
   getFilterOptions,

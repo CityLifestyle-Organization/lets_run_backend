@@ -4,7 +4,8 @@ const mongoose = require("mongoose");
  * ContactBook - same fields as the Contact Book (Member) of City Lifestyle,
  * but in Let's Run's OWN database. One row per mobile number.
  *
- * It also shows the City Lifestyle Contact Book (tag "cl"). Rows are added automatically when somebody REGISTERS for Let's Run (name +
+ * It also shows the City Lifestyle (tag "cl") and Cafe Launching (tag "cafe")
+ * Contact Books. Rows are added automatically when somebody REGISTERS for Let's Run (name +
  * mobile (+ email) only - the other fields stay empty and can be filled by an
  * admin with Edit). The same number registering again never makes a second
  * row: the names are merged (utils/mergeNames.js).
@@ -50,13 +51,15 @@ const contactBookSchema = new mongoose.Schema(
     memberStatus: { type: String, enum: ["Active", "Inactive"], default: "Active" },
 
     // ---- Where the contact comes from ----
-    // "cl" = City Lifestyle Contact Book, "lr" = Let's Run. The SAME number in
-    // both has both tags (one row, two tags).
-    tags: { type: [{ type: String, enum: ["cl", "lr"] }], default: [], index: true },
-    // _id of the City Lifestyle member (when tagged "cl").
+    // "cl" = City Lifestyle, "lr" = Let's Run, "cafe" = Cafe Launching. The SAME
+    // number in two apps has both tags (one row, two tags).
+    tags: { type: [{ type: String, enum: ["cl", "lr", "cafe"] }], default: [], index: true },
+    // _id of the City Lifestyle / Cafe Launching member (when tagged).
     clMemberId: { type: String, default: "" },
-    // Marks the rows seen by the last full City Lifestyle sync.
+    cafeMemberId: { type: String, default: "" },
+    // Mark the rows seen by the last full sync of that app.
     clSyncStamp: { type: String, default: "" },
+    cafeSyncStamp: { type: String, default: "" },
 
     // ---- Let's Run extras ----
     // Every different name this number was registered with.

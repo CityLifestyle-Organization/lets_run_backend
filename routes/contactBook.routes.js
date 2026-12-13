@@ -61,9 +61,9 @@ router.get(
 );
 
 // Delete { ids: [...] }
-//   Let's Run-only contact        -> deleted
-//   City Lifestyle + Let's Run    -> only the "Let's Run" tag is removed
-//   City Lifestyle-only contact   -> kept (delete it in City Lifestyle)
+//   Let's Run-only contact          -> deleted
+//   Let's Run + another app         -> only the "Let's Run" tag is removed
+//   Contact of another app only     -> kept (delete it in that app)
 router.post(
   "/bulk-delete",
   adminOnly,
@@ -71,8 +71,8 @@ router.post(
     const { deleted, detached, skipped } = await contactBookService.deleteContacts(req.body?.ids);
     const parts = [];
     if (deleted) parts.push(`${deleted} ${deleted === 1 ? "contact" : "contacts"} deleted`);
-    if (detached) parts.push(`${detached} kept as City Lifestyle (Let's Run tag removed)`);
-    if (skipped) parts.push(`${skipped} City Lifestyle ${skipped === 1 ? "contact was" : "contacts were"} not deleted - delete in City Lifestyle`);
+    if (detached) parts.push(`${detached} kept in the other app (Let's Run tag removed)`);
+    if (skipped) parts.push(`${skipped} ${skipped === 1 ? "contact belongs" : "contacts belong"} to City Lifestyle / Cafe Launching and ${skipped === 1 ? "was" : "were"} not deleted - delete there`);
     res.json({
       success: true,
       message: (parts.join(". ") || "Nothing deleted") + ".",
@@ -81,7 +81,7 @@ router.post(
   })
 );
 
-// Import .xlsx / .csv   multipart: file + tag ("cl" = City Lifestyle, "lr" = Let's Run)
+// Import .xlsx / .csv   multipart: file + tag ("lr" = Let's Run, "cl" = City Lifestyle, "cafe" = Cafe Launching)
 router.post(
   "/import",
   adminOnly,
@@ -99,25 +99,33 @@ router.post(
   })
 );
 
-// Copy the City Lifestyle Contact Book in now (full check: removed contacts lose the tag)
-router.post(
-  "/sync-city-lifestyle",
-  adminOnly,
-  asyncHandler(async (req, res) => {
-    const data = await contactBookService.syncFromCityLifestyle({ full: true });
-    if (data.skipped === "not-configured") {
-      return res.status(400).json({
-        success: false,
-        message: "City Lifestyle database is not connected. Add CITY_LIFESTYLE_MONGO_URI to the .env and restart.",
-      });
-    }
-    res.json({
-      success: true,
-      message: `City Lifestyle synced: ${data.created} new, ${data.merged} updated, ${data.detached} removed.`,
-      data,
+// Copy the City Lifestyle + Cafe Launching Contact Books in now (full check:
+// removed contacts lose the tag). "/sync-city-lifestyle" is the old name.
+const syncNow = asyncHandler(async (req, res) => {
+  const data = await contactBookService.syncAll({ full: true });
+  const label = { cl: "City Lifestyle", cafe: "Cafe Launching" };
+  const parts = [];
+  const problems = [];
+  Object.keys(label).forEach((tag) => {
+    const x = data[tag] || {};
+    if (x.skipped) problems.push(`${label[tag]}: not connected`);
+    else if (x.error) problems.push(`${label[tag]}: ${x.error}`);
+    else parts.push(`${label[tag]}: ${x.created} new, ${x.merged} updated, ${x.detached} removed`);
+  });
+  if (parts.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: `No other app is connected. ${problems.join(". ")}. Add CITY_LIFESTYLE_MONGO_URI / CAFE_LAUNCHING_MONGO_URI to the .env and restart.`,
     });
-  })
-);
+  }
+  res.json({
+    success: true,
+    message: `Synced - ${parts.join(" | ")}${problems.length ? ` (${problems.join("; ")})` : ""}.`,
+    data,
+  });
+});
+router.post("/sync", adminOnly, syncNow);
+router.post("/sync-city-lifestyle", adminOnly, syncNow);
 
 // Add one contact by hand
 router.post(
