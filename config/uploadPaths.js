@@ -19,7 +19,14 @@
 const fs = require("fs");
 const path = require("path");
 
-const UPLOAD_ROOT = path.join(__dirname, "..", "uploads");
+// UPLOAD_DIR (optional, .env) = absolute folder OUTSIDE the project, e.g.
+//   UPLOAD_DIR=/home/youruser/lets_run_uploads
+// A deploy that replaces / cleans the project folder (new release folder, rsync --delete,
+// git clean, Docker rebuild) then never touches the uploaded images and QR codes.
+// Not set -> the old default (<project>/uploads).
+const UPLOAD_ROOT = process.env.UPLOAD_DIR && process.env.UPLOAD_DIR.trim()
+  ? path.resolve(process.env.UPLOAD_DIR.trim())
+  : path.join(__dirname, "..", "uploads");
 
 const PUBLIC_BASE_URL = (process.env.PUBLIC_API_URL || "https://run-api.citylifestyleindia.com")
   .trim()

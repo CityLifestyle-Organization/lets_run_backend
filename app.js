@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const morgan = require("morgan");
 const path = require("path");
+const { UPLOAD_ROOT } = require("./config/uploadPaths");
 
 const healthRoutes = require("./routes/health.routes");
 const authRoutes = require("./routes/auth.routes");
@@ -17,8 +18,10 @@ const publicInvitationRoutes = require("./routes/publicInvitation.routes");
 const publicRsvpRoutes = require("./routes/publicRsvp.routes");
 const formSwitchRoutes = require("./routes/formSwitch.routes");
 const contactBookRoutes = require("./routes/contactBook.routes");
+
 const app = express();
-// --------- CORS ----------
+
+// ---------- CORS ----------
 // CORS_ORIGINS = comma separated list of the sites allowed to call this API, e.g.
 //   https://run.citylifestyleindia.com
 // The localhost / capacitor entries are for local development and the mobile (APK) app.
@@ -96,8 +99,8 @@ app.get("/rsvp/:answer/:token", rsvpRedirect);
 app.get("/api/rsvp/:answer/:token", rsvpRedirect);
 
 // Uploaded files (QR images, event banner, profile photos)
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
-app.use("/api/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(UPLOAD_ROOT));
+app.use("/api/uploads", express.static(UPLOAD_ROOT));
 
 // ---------- 404 Handler ----------
 app.use((req, res) => {
