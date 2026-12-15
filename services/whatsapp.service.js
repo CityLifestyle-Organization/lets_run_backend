@@ -1,6 +1,5 @@
 const AppError = require("../utils/AppError");
 const formatWhatsappPhoneNumber = require("../utils/formatWhatsappPhoneNumber");
-
 // ================= CHATBOX WHATSAPP CONFIG =================
 // Read lazily inside each call (not at module load) so a missing/misconfigured
 // env var surfaces as a clear AppError at call time instead of a silent
@@ -18,10 +17,8 @@ const getChatboxConfig = () => {
       500
     );
   }
-
   return { baseUrl, apiKey, phoneNumberId };
 };
-
 // ================= SEND CHATBOX REQUEST =================
 // Shared low-level POST used by both message senders below. Mirrors the
 // project's AppError-based error style (see qr.service.js / booking.service.js)
