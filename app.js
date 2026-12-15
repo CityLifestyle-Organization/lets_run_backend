@@ -17,10 +17,8 @@ const publicInvitationRoutes = require("./routes/publicInvitation.routes");
 const publicRsvpRoutes = require("./routes/publicRsvp.routes");
 const formSwitchRoutes = require("./routes/formSwitch.routes");
 const contactBookRoutes = require("./routes/contactBook.routes");
-
 const app = express();
-
-// ---------- CORS ----------
+// --------- CORS ----------
 // CORS_ORIGINS = comma separated list of the sites allowed to call this API, e.g.
 //   https://run.citylifestyleindia.com
 // The localhost / capacitor entries are for local development and the mobile (APK) app.
