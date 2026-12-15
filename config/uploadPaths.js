@@ -65,7 +65,6 @@ try {
 console.log(
   `[uploads] folder: ${UPLOAD_ROOT} | UPLOAD_DIR ${process.env.UPLOAD_DIR ? "is set" : "is NOT set (using project/uploads)"} | writable: ${writable}`
 );
-
 module.exports = {
   UPLOAD_ROOT,
   PUBLIC_BASE_URL,
