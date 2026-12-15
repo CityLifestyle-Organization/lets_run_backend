@@ -54,6 +54,18 @@ KNOWN_SUBFOLDERS.forEach((sub) => {
   fs.mkdirSync(path.join(UPLOAD_ROOT, sub), { recursive: true });
 });
 
+// Shown in the server log on every start, so you can see WHERE files are really saved.
+let writable = true;
+try {
+  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  fs.accessSync(UPLOAD_ROOT, fs.constants.W_OK);
+} catch (error) {
+  writable = false;
+}
+console.log(
+  `[uploads] folder: ${UPLOAD_ROOT} | UPLOAD_DIR ${process.env.UPLOAD_DIR ? "is set" : "is NOT set (using project/uploads)"} | writable: ${writable}`
+);
+
 module.exports = {
   UPLOAD_ROOT,
   PUBLIC_BASE_URL,
