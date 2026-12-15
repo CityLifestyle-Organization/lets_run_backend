@@ -221,7 +221,7 @@ const listRunEvents = async () => {
         .map((key) => {
           // "Let's Run 10.0 - 06 Dec 2026" so the admin can tell the runs apart.
           const edition = getEditionName(key);
-          const title = edition ? `${LETS_RUN_NAME} ${edition}` : LETS_RUN_NAME;
+          const title = edition ? (/^let['\u2019]?s\s*run\b/i.test(String(edition).trim()) ? String(edition).trim() : `${LETS_RUN_NAME} ${edition}`) : LETS_RUN_NAME;
           const dateText = new Intl.DateTimeFormat("en-GB", {
             timeZone: "Asia/Kolkata",
             day: "2-digit",
@@ -1216,12 +1216,20 @@ const formatLongDate = (value) => {
 //               otherwise "LET'S RUN <edition>" from LETS_RUN_EDITIONS.
 // Distance    : LETS_RUN_DISTANCE_TEXT in .env (e.g. "3 KM / 5 KM").
 // WhatsApp rejects empty variables, so every value falls back to "-".
+// "LET'S RUN <edition>" without repeating the name: if the edition the admin typed already
+// starts with "Let's Run" / "Lets Run" (e.g. "LETS RUN 12"), it is used as it is.
+const makeRunTitle = (edition) => {
+  const ed = String(edition || "").trim();
+  if (!ed) return "LET'S RUN";
+  if (/^let['\u2019]?s\s*run\b/i.test(ed)) return ed.toUpperCase();
+  return `LET'S RUN ${ed}`;
+};
+
 // Every value a template variable can be (keys: utils/waTemplateVars.js).
 // WhatsApp rejects empty variables, so a missing value is "-".
 const buildWaVarMap = ({ run, sched, passLink = "", title = "" }) => {
   const edition = String(sched.edition || "").trim();
-  const msgTitle =
-    title || String(sched.messageTitle || "").trim() || (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
+  const msgTitle = title || String(sched.messageTitle || "").trim() || makeRunTitle(edition);
   const venue = [sched.venueName, sched.address].filter((x) => x && String(x).trim()).join(", ");
   const hasStart = Boolean(sched.startDateTime);
   return {
@@ -1261,7 +1269,7 @@ const buildLetsRunDetailsParams = async (run, passLink, schedule = null) => {
   // Title / distance come from the EVENT (Create / Edit Event); only a run without an
   // event still uses .env (see getRunSchedule).
   const edition = String(sched.edition || "").trim();
-  const title = String(sched.messageTitle || "").trim() || (edition ? `LET'S RUN ${edition}` : "LET'S RUN");
+  const title = String(sched.messageTitle || "").trim() || makeRunTitle(edition);
   return resolveWaVars(sched.waDetailsVars, DEFAULT_DETAILS_VARS, buildWaVarMap({ run, sched, passLink, title }));
 };
 
