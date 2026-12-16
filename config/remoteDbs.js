@@ -17,13 +17,16 @@
 // A connection is opened on first use (not at start-up): a wrong address never stops the server.
 const mongoose = require("mongoose");
 
+// Tags: cl = Parv, creator = City Lifestyle, lr = Let's Run, cafe = Achieve, sparkle = Sparkle.
 const ENV_KEY = {
-  cl: "CITY_LIFESTYLE_MONGO_URI",
+  cl: "PARV_MONGO_URI",
+  creator: "CITY_LIFESTYLE_MONGO_URI",
   lr: "LETS_RUN_MONGO_URI",
   cafe: "CAFE_LAUNCHING_MONGO_URI",
+  sparkle: "SPARKLE_MONGO_URI",
 };
 
-const LABEL = { cl: "City Lifestyle", lr: "Let's Run", cafe: "Cafe Launching" };
+const LABEL = { cl: "Parv", creator: "City Lifestyle", lr: "Let's Run", cafe: "Achieve", sparkle: "Sparkle" };
 
 const promises = {};
 

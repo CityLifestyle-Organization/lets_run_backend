@@ -51,15 +51,19 @@ const contactBookSchema = new mongoose.Schema(
     memberStatus: { type: String, enum: ["Active", "Inactive"], default: "Active" },
 
     // ---- Where the contact comes from ----
-    // "cl" = City Lifestyle, "lr" = Let's Run, "cafe" = Cafe Launching. The SAME
+    // "cl" = Parv, "creator" = City Lifestyle, "lr" = Let's Run, "cafe" = Achieve, "sparkle" = Sparkle. The SAME
     // number in two apps has both tags (one row, two tags).
-    tags: { type: [{ type: String, enum: ["cl", "lr", "cafe"] }], default: [], index: true },
+    tags: { type: [{ type: String, enum: ["cl", "lr", "cafe", "creator", "sparkle"] }], default: [], index: true },
     // _id of the City Lifestyle / Cafe Launching member (when tagged).
     clMemberId: { type: String, default: "" },
     cafeMemberId: { type: String, default: "" },
+    creatorMemberId: { type: String, default: "" },
+    sparkleMemberId: { type: String, default: "" },
     // Mark the rows seen by the last full sync of that app.
     clSyncStamp: { type: String, default: "" },
     cafeSyncStamp: { type: String, default: "" },
+    creatorSyncStamp: { type: String, default: "" },
+    sparkleSyncStamp: { type: String, default: "" },
 
     // ---- Let's Run extras ----
     // Every different name this number was registered with.

@@ -35,10 +35,24 @@ const IMAGE_FOLDER = "event-management/contacts";
 const TAG_CL = "cl";
 const TAG_LR = "lr";
 const TAG_CAFE = "cafe";
-const ALL_TAGS = [TAG_LR, TAG_CL, TAG_CAFE];
-const OTHER_TAGS = [TAG_CL, TAG_CAFE];
-const TAG_LABEL = { [TAG_CL]: "City Lifestyle", [TAG_LR]: "Let's Run", [TAG_CAFE]: "Cafe Launching" };
-const ENV_NAME = { [TAG_CL]: "CITY_LIFESTYLE_MONGO_URI", [TAG_CAFE]: "CAFE_LAUNCHING_MONGO_URI" };
+const TAG_CREATOR = "creator";
+const TAG_SPARKLE = "sparkle";
+// cl = Parv, creator = City Lifestyle, lr = Let's Run, cafe = Achieve, sparkle = Sparkle
+const ALL_TAGS = [TAG_LR, TAG_CL, TAG_CREATOR, TAG_CAFE, TAG_SPARKLE];
+const OTHER_TAGS = [TAG_CL, TAG_CREATOR, TAG_CAFE, TAG_SPARKLE];
+const TAG_LABEL = {
+  [TAG_CL]: "Parv",
+  [TAG_CREATOR]: "City Lifestyle",
+  [TAG_LR]: "Let's Run",
+  [TAG_CAFE]: "Achieve",
+  [TAG_SPARKLE]: "Sparkle",
+};
+const ENV_NAME = {
+  [TAG_CL]: "PARV_MONGO_URI",
+  [TAG_CREATOR]: "CITY_LIFESTYLE_MONGO_URI",
+  [TAG_CAFE]: "CAFE_LAUNCHING_MONGO_URI",
+  [TAG_SPARKLE]: "SPARKLE_MONGO_URI",
+};
 const notConnectedMessage = (tag) =>
   `${TAG_LABEL[tag]} database is not connected. Add ${ENV_NAME[tag]} to the Let's Run .env and restart the server.`;
 const idField = (tag) => `${tag}MemberId`;
@@ -53,8 +67,9 @@ const firstFile = (files, field) => (files && files[field] && files[field][0] ? 
 const normalizeStatus = (v) => (text(v).toLowerCase() === "inactive" ? "Inactive" : "Active");
 const normalizeTag = (v) => {
   const t = text(v).toLowerCase();
-  if (["cl", "city lifestyle", "citylifestyle", "city_lifestyle"].includes(t)) return TAG_CL;
-  if (["cafe", "cafe launching", "cafelaunching", "cafe_launching", "cafe launch"].includes(t)) return TAG_CAFE;
+  if (["cl", "parv"].includes(t)) return TAG_CL;
+  if (["creator", "city lifestyle", "citylifestyle", "city_lifestyle"].includes(t)) return TAG_CREATOR;
+  if (["cafe", "achieve", "cafe launching", "cafelaunching", "cafe_launching", "cafe launch"].includes(t)) return TAG_CAFE;
   return TAG_LR;
 };
 
@@ -158,10 +173,9 @@ const planMerge = (existing, inc, opts = {}) => {
         remark: inc.remark || "",
         memberStatus: inc.memberStatus === "Inactive" ? "Inactive" : "Active",
         tags: [tag],
-        clMemberId: tag === TAG_CL ? String(memberId || "") : "",
-        clSyncStamp: tag === TAG_CL ? stamp : "",
-        cafeMemberId: tag === TAG_CAFE ? String(memberId || "") : "",
-        cafeSyncStamp: tag === TAG_CAFE ? stamp : "",
+        ...(tag !== TAG_LR
+          ? { [idField(tag)]: String(memberId || ""), [stampField(tag)]: stamp }
+          : {}),
         namesSeen: [inc.name],
         registrationCount: registration && countIt ? 1 : 0,
         firstRegisteredAt: registration ? when : null,
@@ -297,6 +311,33 @@ const fromMember = (m) => ({
   memberStatus: normalizeStatus(m.memberStatus),
 });
 
+// Sparkle saves the photo as a relative path. SPARKLE_PUBLIC_URL (e.g.
+// https://api.sparkle-domain.com) makes it a full address other apps can open.
+const sparkleImage = (v) => {
+  const s = text(v);
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s)) return s;
+  const base = String(process.env.SPARKLE_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  return base ? `${base}${s.startsWith("/") ? "" : "/"}${s}` : "";
+};
+
+// Sparkle entry (collection sparkle_entries) -> same shape as a Member.
+const fromSparkle = (e) =>
+  fromMember({
+    name: e.fullName,
+    mobile: e.whatsappNumber,
+    email: e.email,
+    profession: e.companyCategory,
+    companyName: e.companyName,
+    area: e.area,
+    designation: e.designation,
+    address: e.address,
+    instagramId: e.instagramId,
+    profileImage: sparkleImage(e.profileImage),
+    references: e.references,
+    memberStatus: "Active",
+  });
+
 const syncRunning = {};
 
 // tag = "cl" | "cafe".
@@ -314,15 +355,23 @@ const syncFromSystem = (tag, { full = false } = {}) => {
     const since = full ? null : await getMeta(metaKey(tag));
 
     const connection = await getConnection(tag);
+    const isSparkle = tag === TAG_SPARKLE;
     const { Member } = getCityLifestyleModels(connection);
+    // Sparkle keeps its contacts in "sparkle_entries" (only the ones marked Fit).
+    const Source = isSparkle
+      ? connection.models.SparkleRead ||
+        connection.model("SparkleRead", new mongoose.Schema({}, { strict: false, autoIndex: false }), "sparkle_entries")
+      : Member;
 
     // Only the contacts that BELONG to that app (a member that was copied FROM
     // another app has that app's tag in `sources` and is not copied again).
     // No `sources` = that app's own contact.
-    const query = {
-      mobileStatus: "valid",
-      $or: [{ sources: tag }, { sources: { $exists: false } }],
-    };
+    const query = isSparkle
+      ? { status: "fit", isDeleted: { $ne: true } }
+      : {
+          mobileStatus: "valid",
+          $or: [{ sources: tag }, { sources: { $exists: false } }],
+        };
     if (since) query.updatedAt = { $gt: new Date(since) };
 
     let created = 0;
@@ -354,8 +403,8 @@ const syncFromSystem = (tag, { full = false } = {}) => {
       if (ops.length) await ContactBook.bulkWrite(ops, { ordered: false });
     };
 
-    for await (const m of Member.find(query).lean().cursor()) {
-      const inc = fromMember(m);
+    for await (const m of Source.find(query).lean().cursor()) {
+      const inc = isSparkle ? fromSparkle(m) : fromMember(m);
       const local = toLocal(inc.mobile);
       if (!local || !inc.name) continue;
       inc.mobile = local;
@@ -431,13 +480,16 @@ const ensureFresh = async () => {
 const connectedSystems = () => ({
   [TAG_LR]: true,
   [TAG_CL]: isConfigured(TAG_CL),
+  [TAG_CREATOR]: isConfigured(TAG_CREATOR),
   [TAG_CAFE]: isConfigured(TAG_CAFE),
+  [TAG_SPARKLE]: isConfigured(TAG_SPARKLE),
 });
 
 // Save a contact in the Contact Book (members) of City Lifestyle or Cafe Launching.
 // Same number already there -> merged (names joined, empty fields filled, its tag
 // added), never a second row. Returns { id, created } or { blocked: true }.
 const writeToSystem = async (tag, inc, adminId = null) => {
+  if (tag === TAG_SPARKLE) throw new AppError("Contacts cannot be added to Sparkle from here.", 400);
   if (!OTHER_TAGS.includes(tag) || !isConfigured(tag)) throw new AppError(notConnectedMessage(tag), 400);
   const connection = await getConnection(tag);
   const { Member, BlockedPerson } = getCityLifestyleModels(connection);
@@ -1011,12 +1063,14 @@ const listContacts = async (query = {}) => {
   const countFilter = buildFilter(countQuery);
   const filter = buildFilter(query);
 
-  const [total, allCount, clCount, lrCount, cafeCount] = await Promise.all([
+  const [total, allCount, clCount, lrCount, cafeCount, creatorCount, sparkleCount] = await Promise.all([
     ContactBook.countDocuments(filter),
     ContactBook.countDocuments(countFilter),
     ContactBook.countDocuments({ ...countFilter, tags: TAG_CL }),
     ContactBook.countDocuments({ ...countFilter, tags: TAG_LR }),
     ContactBook.countDocuments({ ...countFilter, tags: TAG_CAFE }),
+    ContactBook.countDocuments({ ...countFilter, tags: TAG_CREATOR }),
+    ContactBook.countDocuments({ ...countFilter, tags: TAG_SPARKLE }),
   ]);
 
   let cursor = ContactBook.find(filter).sort(buildSort(query));
@@ -1028,7 +1082,7 @@ const listContacts = async (query = {}) => {
     total,
     totalPages: limit ? Math.max(1, Math.ceil(total / limit)) : 1,
     page: limit ? page : 1,
-    summary: { all: allCount, cl: clCount, lr: lrCount, cafe: cafeCount },
+    summary: { all: allCount, cl: clCount, lr: lrCount, cafe: cafeCount, creator: creatorCount, sparkle: sparkleCount },
     connected: connectedSystems(),
     cityLifestyleConnected: isConfigured(TAG_CL),
   };
