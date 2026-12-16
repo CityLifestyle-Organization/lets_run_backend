@@ -19,7 +19,14 @@
 const fs = require("fs");
 const path = require("path");
 
-const UPLOAD_ROOT = path.join(__dirname, "..", "uploads");
+// UPLOAD_DIR (optional, .env) = absolute folder OUTSIDE the project, e.g.
+//   UPLOAD_DIR=/home/youruser/lets_run_uploads
+// A deploy that replaces / cleans the project folder (new release folder, rsync --delete,
+// git clean, Docker rebuild) then never touches the uploaded images and QR codes.
+// Not set -> the old default (<project>/uploads).
+const UPLOAD_ROOT = process.env.UPLOAD_DIR && process.env.UPLOAD_DIR.trim()
+  ? path.resolve(process.env.UPLOAD_DIR.trim())
+  : path.join(__dirname, "..", "uploads");
 
 const PUBLIC_BASE_URL = (process.env.PUBLIC_API_URL || "https://run-api.citylifestyleindia.com")
   .trim()
@@ -47,6 +54,17 @@ KNOWN_SUBFOLDERS.forEach((sub) => {
   fs.mkdirSync(path.join(UPLOAD_ROOT, sub), { recursive: true });
 });
 
+// Shown in the server log on every start, so you can see WHERE files are really saved.
+let writable = true;
+try {
+  fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  fs.accessSync(UPLOAD_ROOT, fs.constants.W_OK);
+} catch (error) {
+  writable = false;
+}
+console.log(
+  `[uploads] folder: ${UPLOAD_ROOT} | UPLOAD_DIR ${process.env.UPLOAD_DIR ? "is set" : "is NOT set (using project/uploads)"} | writable: ${writable}`
+);
 module.exports = {
   UPLOAD_ROOT,
   PUBLIC_BASE_URL,

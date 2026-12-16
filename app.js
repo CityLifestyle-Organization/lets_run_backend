@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const morgan = require("morgan");
 const path = require("path");
+const { UPLOAD_ROOT } = require("./config/uploadPaths");
 
 const healthRoutes = require("./routes/health.routes");
 const authRoutes = require("./routes/auth.routes");
@@ -33,7 +34,7 @@ const corsOptions = {
   origin: [
     ...envOrigins,
     "http://localhost:5173",
-    "http://localhost:5174",
+    "http://localhost:5175",
     "https://localhost",
     "http://localhost",
     "capacitor://localhost",
@@ -76,9 +77,30 @@ app.use("/api/public/lets-run", publicLetsRunRoutes); // /lets-run form
 app.use("/api/public/invitation", publicInvitationRoutes); // /ticket?qr=<id> pass page
 app.use("/api/public/rsvp", publicRsvpRoutes); // Yes / No reminder pages
 
+// WhatsApp Yes / No buttons of the attendance reminder open
+//   https://<api-host>/rsvp/yes/<token>   and   /rsvp/no/<token>
+// The page itself lives on the website, so send the person there (same path).
+// Also works when the template button points at /api/rsvp/...
+const rsvpRedirect = (req, res) => {
+  const answer = String(req.params.answer || "").toLowerCase();
+  const token = String(req.params.token || "").trim();
+  if (!["yes", "no"].includes(answer) || !/^[a-f0-9]{32}$/i.test(token)) {
+    return res.status(404).json({ success: false, message: "This link is not valid." });
+  }
+  const siteBase = String(process.env.PUBLIC_INVITE_URL_BASE || envOrigins[0] || "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (!siteBase) {
+    return res.status(500).json({ success: false, message: "PUBLIC_INVITE_URL_BASE is not configured." });
+  }
+  return res.redirect(302, `${siteBase}/rsvp/${answer}/${token}`);
+};
+app.get("/rsvp/:answer/:token", rsvpRedirect);
+app.get("/api/rsvp/:answer/:token", rsvpRedirect);
+
 // Uploaded files (QR images, event banner, profile photos)
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
-app.use("/api/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(UPLOAD_ROOT));
+app.use("/api/uploads", express.static(UPLOAD_ROOT));
 
 // ---------- 404 Handler ----------
 app.use((req, res) => {
