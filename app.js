@@ -101,6 +101,19 @@ app.get("/api/rsvp/:answer/:token", rsvpRedirect);
 // Uploaded files (QR images, event banner, profile photos)
 app.use("/uploads", express.static(UPLOAD_ROOT));
 app.use("/api/uploads", express.static(UPLOAD_ROOT));
+// Photos saved by the OTHER apps live in their own folders outside the project
+// (e.g. /home/u599024663/parv_uploads). EXTRA_UPLOAD_DIRS (comma separated, in .env) lets this
+// server show them too, so a Parv photo opens in every panel. A file that is not in one
+// folder simply falls through to the next one.
+String(process.env.EXTRA_UPLOAD_DIRS || "")
+  .split(",")
+  .map((dir) => dir.trim())
+  .filter(Boolean)
+  .forEach((dir) => {
+    app.use("/uploads", express.static(dir));
+    app.use("/api/uploads", express.static(dir));
+  });
+
 
 // ---------- 404 Handler ----------
 app.use((req, res) => {
