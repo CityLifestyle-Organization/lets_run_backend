@@ -849,9 +849,9 @@ const readWorksheet = async (buffer, fileName = "") => {
   const { Readable } = require("stream");
   const workbook = new ExcelJS.Workbook();
 
-  if (String(fileName).toLowerCase().endsWith(".xlsx")) {
-    await workbook.xlsx.load(buffer);
-    return workbook.worksheets[0];
+  // Import is CSV only (Excel: File -> Save As -> CSV UTF-8).
+  if (!String(fileName).toLowerCase().endsWith(".csv")) {
+    throw new AppError("Only .csv files can be imported. In Excel use File -> Save As -> CSV (UTF-8).", 400);
   }
 
   const raw = buffer.toString("utf-8").replace(/^\uFEFF/, "");
@@ -1006,7 +1006,17 @@ const importContacts = async (buffer, fileName, tagInput, adminId = null) => {
    LIST / EXPORT
    ========================================================= */
 
-const SORTABLE = ["name", "mobile", "companyName", "profession", "city", "createdAt", "lastRegisteredAt"];
+// Every column of the table can be sorted. Default = Full Name A -> Z.
+const SORTABLE = [
+  "name", "mobile", "email", "instagramId", "tags", "memberStatus", "companyName", "designation",
+  "profession", "address", "area", "relationship", "spouseName", "spouseMobile", "spouseInstagramId",
+  "spouseProfession", "references", "city", "state", "sourceNote", "remark", "registrationCount",
+  "lastRegisteredAt", "createdAt",
+];
+
+// Alphabet order that ignores capital / small letters (so "anil" and "Anil" sit together
+// and "Zoya" never comes before "amit").
+const COLLATION = { locale: "en", strength: 2 };
 
 const buildFilter = (query = {}) => {
   const filter = {};
@@ -1045,9 +1055,16 @@ const buildFilter = (query = {}) => {
 };
 
 const buildSort = (query = {}) => {
-  const field = SORTABLE.includes(query.sortBy) ? query.sortBy : "createdAt";
-  const dir = String(query.sortOrder).toLowerCase() === "asc" ? 1 : -1;
-  return { [field]: dir, _id: -1 };
+  const field = SORTABLE.includes(query.sortBy) ? query.sortBy : "name";
+  // Name sorts A -> Z unless "desc" is asked. Date / number columns keep newest / biggest first by default.
+  const defaultDir = ["createdAt", "lastRegisteredAt", "registrationCount"].includes(field) ? -1 : 1;
+  const asked = String(query.sortOrder || "").toLowerCase();
+  const dir = asked === "asc" ? 1 : asked === "desc" ? -1 : defaultDir;
+  // Same value in the same column -> A -> Z by name, then number, so the order never jumps between pages.
+  const sort = { [field]: dir };
+  if (field !== "name") sort.name = 1;
+  if (field !== "mobile") sort.mobile = 1;
+  return sort;
 };
 
 const listContacts = async (query = {}) => {
@@ -1073,7 +1090,7 @@ const listContacts = async (query = {}) => {
     ContactBook.countDocuments({ ...countFilter, tags: TAG_SPARKLE }),
   ]);
 
-  let cursor = ContactBook.find(filter).sort(buildSort(query));
+  let cursor = ContactBook.find(filter).sort(buildSort(query)).collation(COLLATION);
   if (limit) cursor = cursor.skip((page - 1) * limit).limit(limit);
   const docs = await cursor;
 
@@ -1104,83 +1121,54 @@ const getFilterOptions = async () => {
   return { professions: clean(professions), references: clean(references) };
 };
 
+// CSV of the current filters (or only the ticked rows). Same order as the screen
+// (Full Name A -> Z unless another column is sorted) and "No." counts 1, 2, 3 ...
+// Column names are the ones the CSV import reads, so an exported file can be imported again.
+const CSV_COLUMNS = [
+  ["No.", null],
+  ["Full Name", (r) => r.name],
+  ["Status", (r) => r.memberStatus || "Active"],
+  ["WhatsApp Number", (r) => r.mobile],
+  ["Company Name", (r) => r.companyName],
+  ["Designation", (r) => r.designation],
+  ["Company Category", (r) => r.profession],
+  ["Address", (r) => r.address],
+  ["Area", (r) => r.area],
+  ["Instagram Link", (r) => (r.instagramId ? `https://instagram.com/${r.instagramId}` : "")],
+  ["Relationship", (r) => r.relationship || "Single"],
+  ["Spouse Name", (r) => r.spouseName],
+  ["Spouse Mobile Number", (r) => r.spouseMobile],
+  ["Spouse Instagram Link", (r) => (r.spouseInstagramId ? `https://instagram.com/${r.spouseInstagramId}` : "")],
+  ["Spouse Category", (r) => r.spouseProfession],
+  // "A & B" - the importer splits it into two references again.
+  ["Reference", (r) => (r.references || []).join(" & ")],
+  ["Email", (r) => r.email],
+  ["City", (r) => r.city],
+  ["State", (r) => r.state],
+  ["Source App", (r) => (r.tags || []).map((t) => TAG_LABEL[t]).join(", ")],
+  ["Source Note", (r) => r.sourceNote],
+  ["Remark", (r) => r.remark],
+  ["Runs Registered", (r) => r.registrationCount || 0],
+  ["Last Registered", (r) => (r.lastRegisteredAt ? new Date(r.lastRegisteredAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "")],
+];
+
+const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+
 const exportContacts = async (query, res) => {
   const filter = buildFilter(query);
   const ids = String(query.ids || "").split(",").filter((x) => /^[a-f0-9]{24}$/i.test(x));
   if (ids.length) filter._id = { $in: ids };
-  const rows = await ContactBook.find(filter).sort({ createdAt: 1, _id: 1 }).lean();
+  const rows = await ContactBook.find(filter).sort(buildSort(query)).collation(COLLATION).lean();
 
-  const ExcelJS = require("exceljs");
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = "Let's Run";
-  workbook.created = new Date();
+  const lines = [CSV_COLUMNS.map(([header]) => csvCell(header)).join(",")];
+  rows.forEach((r, i) => {
+    lines.push(CSV_COLUMNS.map(([, pick]) => csvCell(pick ? pick(r) : i + 1)).join(","));
+  });
 
-  const sheet = workbook.addWorksheet("Contact Book");
-  sheet.columns = [
-    { header: "No.", key: "no", width: 6 },
-    { header: "Full Name", key: "name", width: 30 },
-    { header: "Status", key: "status", width: 10 },
-    { header: "WhatsApp Number", key: "mobile", width: 16 },
-    { header: "Company Name", key: "companyName", width: 24 },
-    { header: "Designation", key: "designation", width: 18 },
-    { header: "Company Category", key: "profession", width: 22 },
-    { header: "Address", key: "address", width: 30 },
-    { header: "Area", key: "area", width: 16 },
-    { header: "Instagram Link", key: "instagram", width: 28 },
-    { header: "Relationship", key: "relationship", width: 12 },
-    { header: "Spouse Name", key: "spouseName", width: 22 },
-    { header: "Spouse Mobile Number", key: "spouseMobile", width: 18 },
-    { header: "Spouse Instagram Link", key: "spouseInstagram", width: 28 },
-    { header: "Spouse Category", key: "spouseProfession", width: 20 },
-    { header: "Reference", key: "references", width: 28 },
-    { header: "Email", key: "email", width: 28 },
-    { header: "City", key: "city", width: 14 },
-    { header: "State", key: "state", width: 14 },
-    { header: "Source", key: "source", width: 26 },
-    { header: "Source Note", key: "sourceNote", width: 18 },
-    { header: "Remark", key: "remark", width: 28 },
-    { header: "Runs Registered", key: "count", width: 16 },
-    { header: "Last Registered", key: "last", width: 22 },
-  ];
-  sheet.getRow(1).font = { bold: true };
-
-  const dash = (v) => (v === undefined || v === null || String(v).trim() === "" ? "-" : v);
-  const insta = (id) => (id ? `https://instagram.com/${id}` : "-");
-  const fmt = (d) => (d ? new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "-");
-
-  rows.forEach((r, i) =>
-    sheet.addRow({
-      no: i + 1,
-      name: r.name,
-      status: r.memberStatus || "Active",
-      mobile: r.mobile,
-      companyName: dash(r.companyName),
-      designation: dash(r.designation),
-      profession: dash(r.profession),
-      address: dash(r.address),
-      area: dash(r.area),
-      instagram: insta(r.instagramId),
-      relationship: r.relationship || "Single",
-      spouseName: dash(r.spouseName),
-      spouseMobile: dash(r.spouseMobile),
-      spouseInstagram: insta(r.spouseInstagramId),
-      spouseProfession: dash(r.spouseProfession),
-      references: r.references && r.references.length ? r.references.join(", ") : "-",
-      email: dash(r.email),
-      city: dash(r.city),
-      state: dash(r.state),
-      source: (r.tags || []).map((t) => TAG_LABEL[t]).join(", ") || "-",
-      sourceNote: dash(r.sourceNote),
-      remark: dash(r.remark),
-      count: r.registrationCount || 0,
-      last: fmt(r.lastRegisteredAt),
-    })
-  );
-
-  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-  res.setHeader("Content-Disposition", 'attachment; filename="Contact_Book.xlsx"');
-  await workbook.xlsx.write(res);
-  res.end();
+  // BOM first, so Excel shows Gujarati / Hindi names correctly.
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="Contact_Book.csv"');
+  res.send("\uFEFF" + lines.join("\r\n"));
 };
 
 /* =========================================================

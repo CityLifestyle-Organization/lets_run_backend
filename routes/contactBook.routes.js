@@ -51,7 +51,7 @@ router.get(
   })
 );
 
-// Excel of the current filters (or only the ticked rows: ?ids=a,b,c)
+// CSV of the current filters + sort (or only the ticked rows: ?ids=a,b,c)
 router.get(
   "/export",
   adminOnly,
@@ -81,14 +81,17 @@ router.post(
   })
 );
 
-// Import .xlsx / .csv   multipart: file + tag ("lr" = Let's Run, "cl" = City Lifestyle, "cafe" = Cafe Launching)
+// Import .csv only   multipart: file + tag ("lr" = Let's Run, "cl" = City Lifestyle, "cafe" = Cafe Launching)
 router.post(
   "/import",
   adminOnly,
   upload.spreadsheetUpload.single("file"),
   asyncHandler(async (req, res) => {
     if (!req.file) {
-      return res.status(400).json({ success: false, message: "Please choose a .csv or .xlsx file." });
+      return res.status(400).json({ success: false, message: "Please choose a .csv file." });
+    }
+    if (!/\.csv$/i.test(req.file.originalname || "")) {
+      return res.status(400).json({ success: false, message: "Only .csv files can be imported. In Excel use File -> Save As -> CSV (UTF-8)." });
     }
     const data = await contactBookService.importContacts(req.file.buffer, req.file.originalname, req.body?.tag, req.user?._id);
     res.json({
