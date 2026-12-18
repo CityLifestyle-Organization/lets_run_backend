@@ -258,99 +258,16 @@ const emptySummary = () => ({
    WhatsApp / email (never allowed to break the main request)
    ========================================================= */
 
-// Registration link. Uses the approved link template when
-// CHATBOX_RUN_LINK_TEMPLATE_NAME is set. The FULL link goes in as a body
-// variable (no URL button), like the digital invite link, so the template
-// never contains a domain and a domain change needs no re-approval:
-//   {{1}} name   {{2}} event   {{3}} registration link
-// Without a template it falls back to a plain text message (only delivered
-// inside WhatsApp's 24-hour window).
-const sendLinkWhatsapp = async (run, event) => {
-  const templateName = process.env.CHATBOX_RUN_LINK_TEMPLATE_NAME;
-  const languageCode = process.env.CHATBOX_RUN_LINK_TEMPLATE_LANGUAGE || "en";
-  const link = buildRunLink(run.token);
-
-  if (templateName) {
-    await whatsappService.sendTemplateMessage({
-      phone: run.mobileNumber,
-      templateName,
-      languageCode,
-      bodyParams: [run.name, LETS_RUN_NAME, link],
-    });
-    return;
-  }
-
-  await whatsappService.sendTextMessage({
-    phone: run.mobileNumber,
-    message:
-      `Hello ${run.name},\n` +
-      `Please complete your 5 KM / 10 KM run registration for ${LETS_RUN_NAME}:\n` +
-      link,
-  });
-};
-
-// Pass on WhatsApp - EXACTLY like the booking pass: the same body-only
-// invitation template (CHATBOX_INVITE_TEMPLATE_NAME / _LANGUAGE, e.g.
-// "parv_invitation_pass"), the same 11 body values and the same digital pass
-// page <base>/ticket?qr=<Invitation ID> (GuestPass), which shows the QR.
-//   {{1}} name  {{2}} event  {{3}} name  {{4}} guests (1)  {{5}} date
-//   {{6}} time  {{7}} venue  {{8}} dress code  {{9}} Invitation ID
-//   {{10}} digital invite link  {{11}} venue location
-const sendQrWhatsapp = async (run, event) => {
-  const templateName = process.env.CHATBOX_INVITE_TEMPLATE_NAME || "parv_invitation_confirmed";
-  const languageCode = process.env.CHATBOX_INVITE_TEMPLATE_LANGUAGE || "en";
-  const sched = await getRunSchedule(event, run.editionKey); // works with or without an event
-
-  console.log(`[lets-run] WhatsApp -> ${run.mobileNumber} using PASS template "${templateName}" (registration-link flow)`);
-  await whatsappService.sendTemplateMessage({
-    phone: run.mobileNumber,
-    templateName,
-    languageCode,
-    bodyParams: [
-      run.name,
-      LETS_RUN_NAME,
-      run.name,
-      1,
-      formatEventDate(sched.startDateTime),
-      formatEventTime(sched.startDateTime),
-      sched.venueName || "-",
-      sched.dressCode,
-      run.qrValue,
-      buildInvitationUrl(run.qrValue),
-      buildVenueLocationUrl(sched) || sched.address || "-",
-    ],
-  });
-};
-
-// Sends the registration link and records the result on the row.
-// Returns true when WhatsApp accepted the message.
-const deliverLink = async (run, event) => {
-  try {
-    await sendLinkWhatsapp(run, event);
-    await RunRegistration.updateOne({ _id: run._id }, { $set: { linkSentAt: new Date(), linkError: "" } });
-    return true;
-  } catch (error) {
-    console.error(`[run-registration] link WhatsApp failed for ${run.mobileNumber}:`, error.message);
-    await RunRegistration.updateOne(
-      { _id: run._id },
-      { $set: { linkError: String(error.message || "WhatsApp failed").slice(0, 300) } }
-    ).catch(() => {});
-    return false;
-  }
-};
-
 // Sends the QR on WhatsApp AND by email. Each channel is independent: one
 // failing never stops the other. Returns { whatsapp, email } booleans.
-// useLetsRunTemplate = true (admin "Resend QR"): the WhatsApp message is the SAME
-// one the /lets-run form sends (CHATBOX_LETS_RUN_TEMPLATE_NAME, e.g.
-// lets_run_registration_confirmed) instead of the invitation-pass template.
-const deliverQr = async (run, event, qrBuffer, { useLetsRunTemplate = false } = {}) => {
+// The WhatsApp message is always the Let's Run pass (sendLetsRunWhatsapp): the event's
+// registration template first, then .env.
+const deliverQr = async (run, event, qrBuffer) => {
   const result = { whatsapp: false, email: false };
   const errors = [];
 
   try {
-    if (useLetsRunTemplate) await sendLetsRunWhatsapp(run);
-    else await sendQrWhatsapp(run, event);
+    await sendLetsRunWhatsapp(run);
     result.whatsapp = true;
   } catch (error) {
     console.error(`[run-registration] QR WhatsApp failed for ${run.mobileNumber}:`, error.message);
@@ -574,10 +491,10 @@ const createRun = async (body = {}, adminId = null) => {
     throw error;
   }
 
-  const whatsappSent = await deliverLink(run, event);
+  // No WhatsApp message here: the pass is sent when the person registers on /lets-run.
   const fresh = await RunRegistration.findById(run._id);
 
-  return { run: serialize(fresh, event), whatsappSent };
+  return { run: serialize(fresh, event), whatsappSent: null };
 };
 
 // Edit: name + mobile always. Email + distance only once the person has
@@ -593,7 +510,6 @@ const updateRun = async (id, body = {}) => {
 
   if (body.name !== undefined) run.name = validateName(body.name);
 
-  let mobileChanged = false;
   const incomingMobile = body.mobile ?? body.mobileNumber;
   if (incomingMobile !== undefined) {
     const mobileNumber = validateMobile(incomingMobile);
@@ -605,7 +521,6 @@ const updateRun = async (id, body = {}) => {
       });
       if (clash) throw new AppError("This mobile number is already added for this event.", 409);
       run.mobileNumber = mobileNumber;
-      mobileChanged = true;
     }
   }
 
@@ -629,14 +544,8 @@ const updateRun = async (id, body = {}) => {
     throw error;
   }
 
-  // Link was sent to the OLD number: send it to the new one.
-  let whatsappSent = null;
-  if (mobileChanged && run.status !== "registered") {
-    whatsappSent = await deliverLink(run, event);
-  }
-
   const fresh = await RunRegistration.findById(run._id);
-  return { run: serialize(fresh, event), whatsappSent };
+  return { run: serialize(fresh, event), whatsappSent: null };
 };
 
 const deleteRun = async (id) => {
@@ -687,14 +596,14 @@ const resendRuns = async (ids) => {
   let failed = 0;
   for (const run of runs) {
     const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
-    const result = await deliverQr(run, event, null, { useLetsRunTemplate: true });
+    const result = await deliverQr(run, event, null);
     if (result.whatsapp || result.email) sent += 1;
     else failed += 1;
   }
   return { sent, failed, skipped: objectIds.length - runs.length };
 };
 
-// Not registered yet -> link again. Registered -> QR again.
+// Registered -> pass again. Not registered yet -> nothing to send (no link flow any more).
 const resendRun = async (id) => {
   if (!toObjectId(id)) throw new AppError("Invalid ID.", 400);
 
@@ -704,15 +613,10 @@ const resendRun = async (id) => {
   const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
 
   if (run.status !== "registered") {
-    const sent = await deliverLink(run, event);
-    if (!sent) {
-      const fresh = await RunRegistration.findById(run._id);
-      throw new AppError(fresh?.linkError || "Unable to send the WhatsApp message.", 502);
-    }
-    return { kind: "link" };
+    throw new AppError("This person has not registered yet, so there is no pass to send.", 400);
   }
 
-  const result = await deliverQr(run, event, null, { useLetsRunTemplate: true });
+  const result = await deliverQr(run, event, null);
   if (!result.whatsapp && !result.email) {
     const fresh = await RunRegistration.findById(run._id);
     throw new AppError(fresh?.qrError || "Unable to send the QR.", 502);
@@ -1666,7 +1570,7 @@ const notifyRunTimeChange = async () => {
   let sent = 0;
   let failed = 0;
   for (const run of runs) {
-    const result = await deliverQr(run, null, null, { useLetsRunTemplate: true });
+    const result = await deliverQr(run, null, null);
     if (result.whatsapp || result.email) sent += 1;
     else failed += 1;
   }

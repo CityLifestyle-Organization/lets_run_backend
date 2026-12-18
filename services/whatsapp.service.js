@@ -126,6 +126,18 @@ const sendImageMessage = async ({ phone, imageUrl, caption }) => {
   return sendChatboxRequest(payload);
 };
 
+// WhatsApp template names are always lowercase (letters, digits, underscore) and
+// language codes look like "en", "gu", "en_US". The admin form used to
+// auto-capitalize what was typed ("Lets_run_..." / "En"), which the provider
+// rejects as "template not found". Normalising here fixes old saved values too.
+const normalizeTemplateName = (value) => String(value || "").trim().toLowerCase();
+
+const normalizeLanguageCode = (value) => {
+  const [lang, ...rest] = String(value || "").trim().replace(/-/g, "_").split("_");
+  if (!lang) return "";
+  return [lang.toLowerCase(), ...rest.map((part) => part.toUpperCase())].join("_");
+};
+
 // ================= SEND MEDIA TEMPLATE MESSAGE =================
 // Used to deliver an image (e.g. a booking's QR code) together with an
 // approved WhatsApp template. Required whenever the customer-service
@@ -180,9 +192,9 @@ const sendMediaTemplateMessage = async ({
     to: formatWhatsappPhoneNumber(phone),
     type: "template",
     template: {
-      name: String(templateName).trim(),
+      name: normalizeTemplateName(templateName),
       language: {
-        code: String(languageCode).trim(),
+        code: normalizeLanguageCode(languageCode),
       },
       components: [
         {
@@ -304,9 +316,9 @@ const sendTemplateMessage = async ({
     to: formatWhatsappPhoneNumber(phone),
     type: "template",
     template: {
-      name: String(templateName).trim(),
+      name: normalizeTemplateName(templateName),
       language: {
-        code: String(languageCode).trim(),
+        code: normalizeLanguageCode(languageCode),
       },
       components,
     },
