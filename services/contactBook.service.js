@@ -19,6 +19,7 @@ const mongoose = require("mongoose");
 const ContactBook = require("../models/contactBook.model");
 const ContactBookMeta = require("../models/contactBookMeta.model");
 const AppError = require("../utils/AppError");
+const { getEventTags, withEventTag, attachEventTags } = require("./eventTag.service");
 const uploadImage = require("../utils/localUpload.util");
 const deleteImage = require("../utils/deleteLocalFile");
 const { normalizeMobileNumber } = require("../utils/normalizeMobileNumber");
@@ -1051,6 +1052,8 @@ const buildFilter = (query = {}) => {
   if (refs.length) filter.references = { $in: refs };
   // source = "lr" | "cl" | "cafe"  (a contact with two tags shows under both)
   if (ALL_TAGS.includes(query.source)) filter.tags = query.source;
+  // Event (edition) tag dropdown.
+  if (query.eventTag) filter.mobile = { $in: query.eventTagMobiles || [] };
   return filter;
 };
 
@@ -1076,9 +1079,10 @@ const listContacts = async (query = {}) => {
   const limit = all ? 0 : Math.min(Math.max(limitRaw || 10, 1), 500);
 
   // Tab counts follow the search + status, not the source tab itself.
-  const { source: _ignored, ...countQuery } = query;
+  const tagged = await withEventTag(query);
+  const { source: _ignored, ...countQuery } = tagged;
   const countFilter = buildFilter(countQuery);
-  const filter = buildFilter(query);
+  const filter = buildFilter(tagged);
 
   const [total, allCount, clCount, lrCount, cafeCount, creatorCount, sparkleCount] = await Promise.all([
     ContactBook.countDocuments(filter),
@@ -1094,8 +1098,11 @@ const listContacts = async (query = {}) => {
   if (limit) cursor = cursor.skip((page - 1) * limit).limit(limit);
   const docs = await cursor;
 
+  const items = docs.map(serialize);
+  await attachEventTags(items);
+
   return {
-    items: docs.map(serialize),
+    items,
     total,
     totalPages: limit ? Math.max(1, Math.ceil(total / limit)) : 1,
     page: limit ? page : 1,
@@ -1118,7 +1125,7 @@ const getFilterOptions = async () => {
     });
     return [...seen.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   };
-  return { professions: clean(professions), references: clean(references) };
+  return { professions: clean(professions), references: clean(references), eventTags: await getEventTags() };
 };
 
 // CSV of the current filters (or only the ticked rows). Same order as the screen
@@ -1155,7 +1162,7 @@ const CSV_COLUMNS = [
 const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 const exportContacts = async (query, res) => {
-  const filter = buildFilter(query);
+  const filter = buildFilter(await withEventTag(query));
   const ids = String(query.ids || "").split(",").filter((x) => /^[a-f0-9]{24}$/i.test(x));
   if (ids.length) filter._id = { $in: ids };
   const rows = await ContactBook.find(filter).sort(buildSort(query)).collation(COLLATION).lean();
