@@ -1153,6 +1153,7 @@ const CSV_COLUMNS = [
   ["City", (r) => r.city],
   ["State", (r) => r.state],
   ["Source App", (r) => (r.tags || []).map((t) => TAG_LABEL[t]).join(", ")],
+  ["Event Tags", (r) => (r.eventTags || []).join(", ")],
   ["Source Note", (r) => r.sourceNote],
   ["Remark", (r) => r.remark],
   ["Runs Registered", (r) => r.registrationCount || 0],
@@ -1166,6 +1167,7 @@ const exportContacts = async (query, res) => {
   const ids = String(query.ids || "").split(",").filter((x) => /^[a-f0-9]{24}$/i.test(x));
   if (ids.length) filter._id = { $in: ids };
   const rows = await ContactBook.find(filter).sort(buildSort(query)).collation(COLLATION).lean();
+  await attachEventTags(rows);
 
   const lines = [CSV_COLUMNS.map(([header]) => csvCell(header)).join(",")];
   rows.forEach((r, i) => {
