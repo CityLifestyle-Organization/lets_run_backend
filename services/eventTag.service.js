@@ -1,57 +1,90 @@
-// Event (edition) tags of the Contact Book: a contact gets the tag of every
-// edition its number has REGISTERED for. Computed from the registrations, so
-// old data is tagged too.
-const Event = require("../models/event.model");
-const RunRegistration = require("../models/runRegistration.model");
-const { normalizeMobileNumber } = require("../utils/normalizeMobileNumber");
+// Event (edition) tags of the Contact Book, from ALL apps: City Lifestyle, Parv
+// and Achieve Guest Lists + Let's Run registrations (read-only). Another app is
+// included only when its Mongo address is set in .env (see config/remoteDbs.js).
+const mongoose = require("mongoose");
+const { getConnection, isConfigured, LABEL } = require("../config/remoteDbs");
 
-const toLocal = (value) => (normalizeMobileNumber(value) || "").slice(2);
-const nameOf = (event) => String(event.edition || event.title || "").trim();
+const SELF = "lr";
+const REFRESH_MS = 60 * 1000;
+const local = (v) => String(v || "").replace(/\D/g, "").slice(-10);
+const loose = () => new mongoose.Schema({}, { strict: false, autoIndex: false });
+const read = (connection, collection) =>
+  connection.models[`Tag_${collection}`] || connection.model(`Tag_${collection}`, loose(), collection);
 
-const allEvents = () => Event.find({}).select("edition title").lean();
-
-const getEventTags = async () => {
-  const ids = await RunRegistration.distinct("eventId", { status: "registered" });
-  const used = new Set(ids.map(String));
-  const names = (await allEvents()).filter((e) => used.has(String(e._id))).map(nameOf);
-  return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+// [{ name, numbers: [] }] of one app
+const readApp = async (tag) => {
+  const connection = tag === SELF ? mongoose.connection : await getConnection(tag);
+  if (tag !== "lr") {
+    const rows = await read(connection, "contacts").aggregate([
+      { $match: { isDeleted: { $ne: true }, editionName: { $nin: ["", null] } } },
+      { $group: { _id: "$editionName", numbers: { $addToSet: "$whatsappNumber" } } },
+    ]);
+    return rows.map((r) => ({ name: r._id, numbers: r.numbers }));
+  }
+  const [rows, events] = await Promise.all([
+    read(connection, "runregistrations").aggregate([
+      { $match: { status: "registered" } },
+      { $group: { _id: "$eventId", numbers: { $addToSet: "$mobileNumber" } } },
+    ]),
+    read(connection, "events").find({}).select("edition title").lean(),
+  ]);
+  const names = new Map(events.map((e) => [String(e._id), e.edition || e.title]));
+  return rows.map((r) => ({ name: names.get(String(r._id)), numbers: r.numbers }));
 };
 
-// Adds the numbers of the picked tags to the list filters. Several tags are
-// joined with "|~|"; a contact with ANY of them matches.
+let cache = null; // { byTag: Map(name -> Set), byMobile: Map(mobile -> Set) }
+let loadedAt = 0;
+let loading = null;
+const saved = {}; // last good data per app, kept if that app cannot be read
+
+const build = async () => {
+  const apps = ["cl", "creator", "cafe", "lr"].filter((t) => t === SELF || isConfigured(t));
+  await Promise.all(
+    apps.map(async (tag) => {
+      try {
+        saved[tag] = await readApp(tag);
+      } catch (error) {
+        console.error(`[event-tags] ${LABEL[tag]} skipped:`, error.message);
+      }
+    })
+  );
+  const byTag = new Map();
+  const byMobile = new Map();
+  apps.forEach((tag) => {
+    (saved[tag] || []).forEach(({ name, numbers }) => {
+      const title = String(name || "").trim();
+      if (!title) return;
+      numbers.map(local).filter((n) => n.length === 10).forEach((n) => {
+        byTag.set(title, (byTag.get(title) || new Set()).add(n));
+        byMobile.set(n, (byMobile.get(n) || new Set()).add(title));
+      });
+    });
+  });
+  cache = { byTag, byMobile };
+  loadedAt = Date.now();
+  return cache;
+};
+
+const load = () => {
+  if (cache && Date.now() - loadedAt < REFRESH_MS) return cache;
+  loading = loading || build().finally(() => (loading = null));
+  return loading;
+};
+
+const getEventTags = async () => [...(await load()).byTag.keys()].sort((a, b) => a.localeCompare(b));
+
+// Several tags are joined with "|~|"; a contact with ANY of them matches.
 const withEventTag = async (query = {}) => {
   if (!query.eventTag) return query;
-  const picked = new Set(String(query.eventTag).split("|~|"));
-  const eventIds = (await allEvents()).filter((e) => picked.has(nameOf(e))).map((e) => e._id);
-  const numbers = await RunRegistration.distinct("mobileNumber", {
-    eventId: { $in: eventIds },
-    status: "registered",
-  });
-  return { ...query, eventTagMobiles: numbers.map(toLocal).filter(Boolean) };
+  const { byTag } = await load();
+  const numbers = String(query.eventTag).split("|~|").flatMap((t) => [...(byTag.get(t.trim()) || [])]);
+  return { ...query, eventTagMobiles: [...new Set(numbers)] };
 };
 
 const attachEventTags = async (contacts) => {
-  const mobiles = contacts.map((c) => c.mobile).filter(Boolean);
-  if (!mobiles.length) return;
-  const [rows, events] = await Promise.all([
-    RunRegistration.find({
-      mobileNumber: { $in: mobiles.flatMap((n) => [n, `91${n}`, `+91${n}`]) },
-      status: "registered",
-    })
-      .select("mobileNumber eventId")
-      .lean(),
-    allEvents(),
-  ]);
-  const names = new Map(events.map((e) => [String(e._id), nameOf(e)]));
-  const byMobile = new Map();
-  rows.forEach((row) => {
-    const name = names.get(String(row.eventId));
-    if (!name) return;
-    const key = toLocal(row.mobileNumber);
-    byMobile.set(key, (byMobile.get(key) || new Set()).add(name));
-  });
+  const { byMobile } = await load();
   contacts.forEach((c) => {
-    c.eventTags = [...(byMobile.get(c.mobile) || [])];
+    c.eventTags = [...(byMobile.get(local(c.mobile)) || [])];
   });
 };
 
